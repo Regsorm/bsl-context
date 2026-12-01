@@ -170,6 +170,18 @@ fn validate_module_at_level_inner_ext(
 
     let scope_map = if level >= 2 {
         let annotations = extract_type_annotations(source);
+        let applied = crate::scope::AppliedInference {
+            locals: &locals,
+            form_attributes,
+            symbols,
+            for_each: &facts.for_each_collections,
+            document_object_module: module_path.is_some_and(|path| {
+                crate::module_context::module_kind(path)
+                    == crate::module_context::ModuleKind::Object
+                    && crate::module_context::owner_of_anywhere(path)
+                        .is_some_and(|(folder, _)| folder.eq_ignore_ascii_case("Documents"))
+            }),
+        };
         Some(crate::scope::extract_scope_map_with_form(
             index,
             &cleaned,
@@ -178,6 +190,7 @@ fn validate_module_at_level_inner_ext(
             &facts.if_branches,
             &facts.loop_var_sites,
             form.as_ref(),
+            Some(&applied),
         ))
     } else {
         None
@@ -247,10 +260,22 @@ fn validate_module_at_level_inner_ext(
         form.as_ref(),
         &mut errors,
     );
+    // Внешний модуль и расширение могут выполняться в другой конфигурации.
+    // Для них отсутствие прикладного типа в текущем индексе не доказывает ошибку.
+    let type_name_symbols = symbols.filter(|_| {
+        strict_unknown
+            && !module_path.is_some_and(|path| {
+                path.split(['/', '\\']).any(|segment| {
+                    segment.eq_ignore_ascii_case("external")
+                        || segment.eq_ignore_ascii_case("extensions")
+                })
+            })
+    });
     check_new_expressions(
         index,
         source,
         &facts.news,
+        type_name_symbols,
         availability_context.as_ref(),
         &mut errors,
     );
@@ -316,7 +341,7 @@ fn validate_module_at_level_inner_ext(
     // Правила оптимальности запросов. Разбираются по ОРИГИНАЛЬНОМУ тексту:
     // в `cleaned` от запроса остались одни пробелы. Метаданные конфигурации
     // этим правилам не нужны.
-    crate::query_rules::check_query_rules(source, symbols, &mut errors);
+    let query_parse_failures = crate::query_rules::check_query_rules(source, symbols, &mut errors);
     // Цепочки, у которых важен сегмент глубже первого звена (issue #41, #43):
     // `Метаданные.<Коллекция>.<Объект>[.<Член>]` — сверка коллекции со справкой,
     // объекта с источником имён, члена описания с типом `ОбъектМетаданных: <Вид>`;
@@ -336,6 +361,7 @@ fn validate_module_at_level_inner_ext(
         symbols_available: !symbols_degraded,
         degraded_reason: None,
         errors,
+        query_parse_failures,
     }
 }
 

@@ -16,7 +16,7 @@ use bsl_parse::QueryText;
 use sdbl_parse::{MetaTable, Package, Query, Source, Table};
 use std::collections::HashSet;
 
-use crate::expression::{pos_at, ExprError, ExprErrorKind};
+use crate::expression::{pos_at, ExprError, ExprErrorKind, QueryParseFailure};
 use crate::symbols::{ObjectSchema, SymbolSource};
 
 /// Проверить все запросы, записанные в модуле.
@@ -27,13 +27,22 @@ pub(crate) fn check_query_rules(
     src: &str,
     symbols: Option<&dyn SymbolSource>,
     errors: &mut Vec<ExprError>,
-) {
+) -> Vec<QueryParseFailure> {
+    let mut failures = Vec::new();
     for query_text in bsl_parse::collect_query_texts(src) {
-        let Ok(package) = sdbl_parse::parse(&query_text.text) else {
-            continue; // парсер не понял — молчим
-        };
-        check_package(src, &query_text, &package, symbols, errors);
+        match sdbl_parse::parse(&query_text.text) {
+            Ok(package) => check_package(src, &query_text, &package, symbols, errors),
+            Err(error) => {
+                let (line, col) = pos_at(src, query_text.map_offset(error.offset));
+                failures.push(QueryParseFailure {
+                    line,
+                    col,
+                    message: "Текст запроса не разобран, проверки по нему не выполнялись.",
+                });
+            }
+        }
     }
+    failures
 }
 
 /// Вид объекта в языке запросов → каталог выгрузки, как его ждёт `SymbolSource`.

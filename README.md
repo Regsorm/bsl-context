@@ -67,6 +67,7 @@ parsed as BSL and returned `valid: true` without a single check.
 | `wrong_argument_count` | high | Argument count outside the overloads — of a global function or of a constructor (`Новый TypeX(…)`). For constructors only EXCESS arguments are reported: variable-arity constructors (`Массив`, `Структура`, `Фиксированный*`) are excluded by an explicit list |
 | `unknown_type_member` | low | Platform type has no such method/property — nor has a metadata object description (`Метаданные.Справочники.Name.НетТакогоЧлена123`) |
 | `unknown_new_type` | low | `Новый TypeX` constructor unknown to the platform |
+| `unknown_type_description_type` | low | A type in the literal list passed to `Новый ОписаниеТипов(...)` cannot be resolved |
 | `unknown_global_method` | high / low | Unknown global call similar to a platform method (fuzzy: strong match → high, weak → low) |
 | `undeclared_method` | high | Call is not declared in the submitted module and unknown to the platform (whole-module check only; suppressed in extension modules) |
 | `unknown_directive` | high / low | Directive name (`&НаСервере`, `&Перед`, …) not in the whitelist |
@@ -109,10 +110,10 @@ belong to the `strict` profile and work as a build gate.
 ### Query optimality
 
 The last six findings come from parsing the 1C query language inside string
-literals. A query whose text is built by concatenation with variables, or one the
-parser could not read, is not analysed at all — an incomplete parse must not
-produce findings. On a typical 1C configuration (14905 modules) 97.3% of the 23260
-queries found in the code are parsed.
+literals. Text built by concatenation with variables is skipped. When the parser
+cannot read a static query, `query_parse_failures` reports its position. The
+skipped checks leave the BSL `valid` verdict unchanged. On a typical 1C
+configuration (14905 modules) 97.3% of the 23260 queries found in the code are parsed.
 
 ### Validation levels
 
@@ -124,7 +125,8 @@ the config), clamped to `[1..=3]`:
 - **2** — additionally, local type inference within a procedure:
   `X = Новый TypeX`, `X = TypeY.ValueZ`, the `// @type TypeX` annotation.
 - **3** — additionally, return-type tracking: a variable's type from the return
-  type of a method/property, including chains like `Query.Execute().Select()`.
+  type of a method/property, including chains like `Query.Execute().Select()`,
+  configuration object factories and known document record collections.
 
 The higher the level, the more findings — and the more potential false positives.
 
@@ -536,6 +538,8 @@ same.
 | `reconnect_symbol_source` | Retry the connection to one source without restarting the server |
 | `reload_config` | Re-read `config.toml` and swap the symbol source map without restarting the server. Only `[[symbol_sources]]` applies: platform, port and the tool whitelist take effect after a restart |
 | `reserved_names` | Context-occupied names from the platform help: `global_readonly`/`form_readonly` (assignment fails at runtime), `global_writable`/`form_writable` (no variable is created — the session or the form is silently changed) |
+
+The type tools `info` and `get_members` accept the short name of a parameterized type or its name with the placeholder. Unrecognized MCP argument names are reported as `unknown_params` and `unknown_params_note` in JSON, or as a note in Markdown.
 
 ## Connecting an MCP client
 

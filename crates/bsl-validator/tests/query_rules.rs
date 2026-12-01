@@ -109,6 +109,22 @@ fn module_with(query: &str) -> String {
     format!("Процедура Выполнить()\n\tЗапрос = Новый Запрос;\n\tЗапрос.Текст = \"{query}\";\nКонецПроцедуры\n")
 }
 
+#[test]
+fn unparsed_query_exposes_the_skipped_check_without_changing_valid() {
+    let invalid = r#"Запрос.Текст = "ВЫБРАТЬ ЕСТЬNULL(Т.Код, "") ИЗ Справочник.Товары КАК Т";"#;
+    let valid = invalid.replace(r#", "")"#, r#", """")"#);
+    let index = PlatformIndex::new();
+    for profile in [Profile::Full, Profile::Strict] {
+        let failed = validate_module_with_profile(&index, invalid, None, None, 3, profile);
+        assert!(failed.valid, "{:?}", failed.errors);
+        assert_eq!(failed.query_parse_failures.len(), 1);
+        assert_eq!(failed.query_parse_failures[0].line, 1);
+        let parsed = validate_module_with_profile(&index, &valid, None, None, 3, profile);
+        assert!(parsed.valid);
+        assert!(parsed.query_parse_failures.is_empty());
+    }
+}
+
 // ── Временная таблица без индекса ─────────────────────────────────────────
 
 #[test]

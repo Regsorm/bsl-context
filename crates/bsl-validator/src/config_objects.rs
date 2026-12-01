@@ -665,12 +665,32 @@ fn collection_for_manager(head: &str) -> Option<&'static str> {
 
 /// Как [`collection_for_manager`], но возвращает ещё и префикс типа-менеджера
 /// объекта (третий столбец таблицы) — нужен проверке вызова метода менеджера.
-fn manager_collection_with_prefix(head: &str) -> Option<(&'static str, &'static str)> {
+pub(crate) fn manager_collection_with_prefix(head: &str) -> Option<(&'static str, &'static str)> {
     let head_lower = head.to_lowercase();
     MANAGER_COLLECTIONS
         .iter()
         .find(|(name, _, _)| name.to_lowercase() == head_lower)
         .map(|(_, collection, prefix)| (*collection, *prefix))
+}
+
+/// Коллекция метаданных для вида параметризованного типа из справки.
+pub(crate) fn collection_for_type_family(base: &str) -> Option<&'static str> {
+    let kind = [
+        "МенеджерЗаписи",
+        "НаборЗаписей",
+        "КлючЗаписи",
+        "Менеджер",
+        "Объект",
+        "Ссылка",
+        "Запись",
+        "Выборка",
+        "Список",
+    ]
+    .into_iter()
+    .find_map(|suffix| base.strip_suffix(suffix))?;
+    MANAGER_COLLECTIONS.iter().find_map(|(_, folder, manager)| {
+        (manager.strip_suffix("Менеджер") == Some(kind)).then_some(*folder)
+    })
 }
 
 /// Тип менеджера конкретного объекта вида по префиксу справки платформы:

@@ -33,6 +33,7 @@ pub struct PlatformIndex {
     /// Обход тысяч типов стоит единицы миллисекунд (release ~6 мс) — на каждый
     /// вызов `validate_module` это заметно, а индекс после загрузки неизменен.
     type_method_names: OnceLock<HashSet<String>>,
+    template_types: OnceLock<HashMap<String, Option<String>>>,
 }
 
 /// Содержимое индекса совпадает. `type_method_names` — производное от `types`
@@ -70,6 +71,42 @@ impl PlatformIndex {
         self.types
             .get(&key)
             .or_else(|| self.types_en.get(&key).and_then(|ru| self.types.get(ru)))
+    }
+
+    /// Находит шаблонный тип по короткому имени или записи с плейсхолдером.
+    /// При совпадении алиаса с несколькими шаблонами требуется полное имя.
+    pub fn find_template_type(&self, name: &str) -> Option<&Type> {
+        let aliases = self.template_types.get_or_init(|| {
+            let mut aliases = HashMap::new();
+            for (key, ty) in &self.types {
+                let bilingual = ty
+                    .name_ru
+                    .split_once(" (")
+                    .and_then(|(ru, en)| Some((ru, en.strip_suffix(')')?)));
+                let (ru, en) = bilingual.unwrap_or((&ty.name_ru, &ty.name_en));
+                for name in [ru, en, &ty.name_en] {
+                    let Some((short, placeholder)) = name.split_once(".<") else {
+                        continue;
+                    };
+                    if short.is_empty() || !placeholder.ends_with('>') {
+                        continue;
+                    }
+                    for alias in [short, name] {
+                        aliases
+                            .entry(alias.to_lowercase())
+                            .and_modify(|stored: &mut Option<String>| {
+                                if stored.as_ref() != Some(key) {
+                                    *stored = None;
+                                }
+                            })
+                            .or_insert_with(|| Some(key.clone()));
+                    }
+                }
+            }
+            aliases
+        });
+        let key = aliases.get(&name.to_lowercase())?.as_ref()?;
+        self.types.get(key)
     }
 
     /// Точный поиск глобального метода по имени (регистронезависимо).
@@ -237,6 +274,7 @@ impl PlatformIndex {
         // Индекс после загрузки не меняется, но публичный мутатор обязан
         // сбрасывать производный кэш имён.
         self.type_method_names = OnceLock::new();
+        self.template_types = OnceLock::new();
     }
 }
 
