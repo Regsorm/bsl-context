@@ -856,6 +856,101 @@ fn err_json(message: &str) -> String {
     serde_json::json!({"ok": false, "message": message}).to_string()
 }
 
+/// Serde принимает старые имена, которые не входят в опубликованную схему.
+fn tool_parameter_aliases(name: &str) -> &'static [&'static str] {
+    match name {
+        "get_members" | "get_constructors" | "get_enum_values" => &["typeName"],
+        "get_member" => &["typeName", "memberName"],
+        "validate_enum" => &["typeName", "valueName"],
+        "validate_method_call" => &["methodName", "argCount"],
+        "validate_module" => &[
+            "bslModule",
+            "module",
+            "bslSnippet",
+            "snippet",
+            "code",
+            "file",
+            "modulePathFile",
+            "modulePath",
+            "formAttributes",
+        ],
+        _ => &[],
+    }
+}
+
+fn unknown_parameters_note(
+    request: &rmcp::model::CallToolRequestParams,
+    tool: &rmcp::model::Tool,
+) -> Option<(Vec<String>, String)> {
+    let arguments = request.arguments.as_ref()?;
+    let properties = tool
+        .input_schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object);
+    let aliases = tool_parameter_aliases(&request.name);
+    let mut unknown: Vec<_> = arguments
+        .keys()
+        .filter(|key| {
+            !properties.is_some_and(|p| p.contains_key(*key)) && !aliases.contains(&key.as_str())
+        })
+        .cloned()
+        .collect();
+    if unknown.is_empty() {
+        return None;
+    }
+    unknown.sort_unstable();
+    let allowed = properties
+        .into_iter()
+        .flat_map(|p| p.keys().map(String::as_str))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut note = format!(
+        "Ключи не распознаны и не применены: {}. Проверьте параметры вызова.",
+        unknown
+            .iter()
+            .map(|key| format!("{key:?}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    if !allowed.is_empty() {
+        note.push_str(&format!(" Допустимые ключи: {allowed}."));
+    }
+    Some((unknown, note))
+}
+
+fn report_unknown_parameters(
+    result: &mut rmcp::model::CallToolResult,
+    unknown: &[String],
+    note: &str,
+) {
+    if let Some(fields) = result
+        .structured_content
+        .as_mut()
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        fields.insert("unknown_params".to_owned(), serde_json::json!(unknown));
+        fields.insert("unknown_params_note".to_owned(), serde_json::json!(note));
+    }
+    if let [content] = result.content.as_mut_slice() {
+        if let rmcp::model::RawContent::Text(text) = &mut content.raw {
+            if let Ok(mut fields) =
+                serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text.text)
+            {
+                fields.insert("unknown_params".to_owned(), serde_json::json!(unknown));
+                fields.insert("unknown_params_note".to_owned(), serde_json::json!(note));
+                text.text = serde_json::Value::Object(fields).to_string();
+            } else {
+                text.text.push_str("\n\n");
+                text.text.push_str(note);
+            }
+            return;
+        }
+    }
+    result.content.push(rmcp::model::Content::text(note));
+}
+
 /// Ответ `validate_module` для проверки по файлу: результат валидатора плюс
 /// отпечаток прочитанного файла (issue #13). `flatten` оставляет поля результата
 /// на верхнем уровне — ровно как в ответе по тексту, — а отпечаток добавляется
@@ -1098,6 +1193,7 @@ impl BslContextServer {
             Some("type") => self
                 .engine
                 .find_type(&p.name)
+                .or_else(|| self.index.find_template_type(&p.name))
                 .cloned()
                 .map(Definition::Type),
             Some("method") => self
@@ -1113,6 +1209,7 @@ impl BslContextServer {
             _ => self
                 .engine
                 .find_type(&p.name)
+                .or_else(|| self.index.find_template_type(&p.name))
                 .cloned()
                 .map(Definition::Type)
                 .or_else(|| {
@@ -1159,7 +1256,11 @@ impl BslContextServer {
                        enum_values пуст; для типа-перечисления — заполнен, а методы/свойства обычно пусты."
     )]
     pub async fn get_members(&self, Parameters(p): Parameters<TypeNameParams>) -> String {
-        let Some(ty) = self.engine.find_type(&p.type_name) else {
+        let Some(ty) = self
+            .engine
+            .find_type(&p.type_name)
+            .or_else(|| self.index.find_template_type(&p.type_name))
+        else {
             return format!("❌ **Не найдено:** тип '{}' не найден\n", p.type_name);
         };
         format::format_type(ty)
@@ -1242,9 +1343,9 @@ impl BslContextServer {
                        не индексирована (ИНДЕКСИРОВАТЬ ПО); or_in_join_condition — ИЛИ разрывает \
                        условие соединения, из-за чего индекс не применяется; join_with_subquery — \
                        соединение с подзапросом вместо временной таблицы. Запрос, текст которого \
-                       собирается конкатенацией с переменными, и запрос, который не удалось \
-                       разобрать, не проверяются вовсе. \
-                       Возвращает JSON \
+                       собирается конкатенацией с переменными, пропускается. Если статический \
+                       текст не разобран, поле query_parse_failures сообщает, где проверки \
+                       запроса пропущены. Возвращает JSON \
                        {valid, errors:[{line,col,kind,confidence,message,suggestion?}]}."
     )]
     pub async fn validate_module(&self, Parameters(p): Parameters<ValidateModuleParams>) -> String {
@@ -1822,14 +1923,42 @@ impl ServerHandler for BslContextServer {
                 ]));
             }
         }
+        let warning = self
+            .tool_router
+            .get(&request.name)
+            .and_then(|tool| unknown_parameters_note(&request, tool));
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        self.tool_router.call(tcc).await
+        let mut result = self.tool_router.call(tcc).await?;
+        if let Some((unknown, note)) = warning {
+            report_unknown_parameters(&mut result, &unknown, &note);
+        }
+        Ok(result)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_arguments_preserve_json_and_ignore_serde_aliases() {
+        let server = BslContextServer::new(PlatformIndex::new());
+        let tool = server.tool_router.get("validate_module").unwrap();
+        let args = serde_json::json!({"code": "x = 0;", "level": 3, "kinds": [], "zzz": true});
+        let request = rmcp::model::CallToolRequestParams::new("validate_module")
+            .with_arguments(args.as_object().unwrap().clone());
+        let (unknown, note) = unknown_parameters_note(&request, tool).unwrap();
+        assert_eq!(unknown, ["kinds", "zzz"]);
+        assert!(note.contains("source"));
+        let mut result = rmcp::model::CallToolResult::success(vec![rmcp::model::Content::text(
+            r#"{"valid":true,"errors":[]}"#,
+        )]);
+        report_unknown_parameters(&mut result, &unknown, &note);
+        let text = result.content[0].as_text().unwrap();
+        let json: serde_json::Value = serde_json::from_str(&text.text).unwrap();
+        assert_eq!(json["valid"], true);
+        assert_eq!(json["unknown_params"], serde_json::json!(["kinds", "zzz"]));
+    }
 
     #[test]
     fn unavailable_info_lists_only_allowed_maintenance_tools() {

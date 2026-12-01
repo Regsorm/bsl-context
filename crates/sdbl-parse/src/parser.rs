@@ -8,8 +8,7 @@
 use crate::ast::*;
 use crate::lexer::{tokenize, Kind, Kw, Token};
 
-/// Причина отказа. Текст нужен только для отладки и тестов: наружу, в находки,
-/// ошибки разбора не выходят.
+/// Причина отказа с координатой в тексте запроса.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ParseError {

@@ -42,6 +42,8 @@ pub struct FormElementMember {
 
 /// Конструктор `Новый ИмяТипа(...)`.
 pub struct NewFact {
+    /// Байтовый диапазон первого аргумента, если это один строковый литерал.
+    pub first_string: Option<(usize, usize)>,
     pub type_name: String,
     /// Число аргументов в скобках; `0` — скобок нет (`Новый Массив`). Считается
     /// тем же текстовым счётчиком, что у [`CallFact`]: запятые внутри строковых
@@ -141,6 +143,14 @@ pub struct NameSite {
     pub byte: usize,
 }
 
+/// Выражение коллекции в заголовке Для Каждого.
+#[derive(Debug, Clone)]
+pub struct ForEachCollection {
+    pub variable_byte: usize,
+    pub collection: (usize, usize),
+    pub end_byte: usize,
+}
+
 /// Ветви одного условного оператора: диапазоны тел `Тогда`, `ИначеЕсли…`, `Иначе`.
 ///
 /// Нужны выводу типов: если переменная получает РАЗНЫЕ типы в разных ветвях
@@ -185,6 +195,7 @@ pub struct AstFacts {
     /// 2633 находок: модуль с `Для Каждого Поле Из СписокПолей Цикл` терял
     /// проверку члена у ТИПА `Поле` во всех остальных процедурах.
     pub loop_var_sites: Vec<NameSite>,
+    pub for_each_collections: Vec<ForEachCollection>,
     /// Ветви условных операторов — для объединения типов после `КонецЕсли`.
     pub if_branches: Vec<IfBranches>,
     /// Процедуры/функции модуля с их параметрами и признаком «без контекста».
@@ -846,6 +857,7 @@ pub fn collect_facts(source: &str) -> AstFacts {
                         facts.news.push(NewFact {
                             type_name: text.to_string(),
                             arg_count: count_arguments(node, src),
+                            first_string: first_string_argument(node),
                             byte: ident.start_byte(),
                         });
                     }
@@ -1056,6 +1068,18 @@ pub fn collect_facts(source: &str) -> AstFacts {
                             name: lower,
                             byte: ident.start_byte(),
                         });
+                        if node.kind() == "for_each_statement" && !node.has_error() {
+                            if let Some(collection) = node
+                                .named_children(&mut cursor)
+                                .find(|child| child.kind() == "expression")
+                            {
+                                facts.for_each_collections.push(ForEachCollection {
+                                    variable_byte: ident.start_byte(),
+                                    collection: (collection.start_byte(), collection.end_byte()),
+                                    end_byte: node.end_byte(),
+                                });
+                            }
+                        }
                     }
                 }
             }
@@ -1435,6 +1459,23 @@ fn statement_tail_is_end(src: &[u8], from: usize) -> bool {
 fn is_no_context(directive: &str) -> bool {
     let d = directive.to_lowercase();
     d.ends_with("безконтекста") || d.ends_with("nocontext")
+}
+
+fn first_string_argument(node: tree_sitter::Node) -> Option<(usize, usize)> {
+    let args = node.child_by_field_name("arguments")?;
+    let mut cursor = args.walk();
+    let argument = args
+        .named_children(&mut cursor)
+        .find(|child| !child.is_extra())?;
+    if argument.kind() != "expression" || argument.has_error() {
+        return None;
+    }
+    let constant = argument.named_child(0)?;
+    if constant.kind() != "const_expression" {
+        return None;
+    }
+    let string = constant.named_child(0)?;
+    (string.kind() == "string").then(|| (string.start_byte(), string.end_byte()))
 }
 
 /// Число аргументов голого вызова `Имя(...)`.

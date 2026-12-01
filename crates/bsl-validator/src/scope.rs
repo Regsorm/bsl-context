@@ -32,7 +32,19 @@ use std::sync::OnceLock;
 
 use platform_index::PlatformIndex;
 
-use bsl_parse::{IfBranches, NameSite};
+use bsl_parse::{ForEachCollection, IfBranches, NameSite};
+
+use crate::locals::LocalNames;
+use crate::symbols::SymbolSource;
+
+/// Контекст для вывода типов прикладных объектов. Используется с level=3.
+pub(crate) struct AppliedInference<'a> {
+    pub locals: &'a LocalNames<'a>,
+    pub form_attributes: Option<&'a HashSet<String>>,
+    pub symbols: Option<&'a dyn SymbolSource>,
+    pub for_each: &'a [ForEachCollection],
+    pub document_object_module: bool,
+}
 
 /// Один scope — привязки имён в пределах одной процедуры (или модуля, если
 /// процедур нет).
@@ -70,6 +82,19 @@ pub struct VarBinding {
     pub types: Vec<String>,
 }
 
+impl VarBinding {
+    /// Тип фабричного объекта известен в ветке присваивания. За её
+    /// пределами объект может остаться ссылкой или прийти из другой ветки.
+    fn known_at(&self, byte: usize, branches: &[IfBranches]) -> bool {
+        !self.types.iter().any(|name| name.contains(".<"))
+            || branches.iter().all(|block| {
+                block.branches.iter().all(|&(start, end)| {
+                    !(start <= self.byte && self.byte < end) || (start <= byte && byte < end)
+                })
+            })
+    }
+}
+
 impl Scope {
     pub fn contains(&self, byte_idx: usize) -> bool {
         byte_idx >= self.byte_start && byte_idx < self.byte_end
@@ -91,7 +116,7 @@ impl Scope {
         // Ближайшая привязка без выведенного типа означает «тип неизвестен» — и это
         // именно `None`, а не пустой список: иначе вызывающий код вернулся бы к типу
         // ПРЕДЫДУЩЕГО присваивания, которого в этой точке уже нет (issue #29).
-        if nearest.types.is_empty() {
+        if nearest.types.is_empty() || !nearest.known_at(byte, &self.if_branches) {
             return None;
         }
         let mut types = nearest.types.clone();
@@ -219,9 +244,11 @@ pub fn extract_scope_map(
         if_branches,
         loop_var_sites,
         None,
+        None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn extract_scope_map_with_form(
     index: &PlatformIndex,
     cleaned: &str,
@@ -230,6 +257,7 @@ pub(crate) fn extract_scope_map_with_form(
     if_branches: &[IfBranches],
     loop_var_sites: &[NameSite],
     form: Option<&crate::form_elements::FormElementContext<'_>>,
+    applied: Option<&AppliedInference<'_>>,
 ) -> ScopeMap {
     let mut scopes = Vec::new();
     let blocks: Vec<(usize, usize)> = proc_block_re()
@@ -249,6 +277,7 @@ pub(crate) fn extract_scope_map_with_form(
             if_branches,
             loop_var_sites,
             form,
+            applied,
         );
         scopes.push(scope);
     } else {
@@ -264,6 +293,7 @@ pub(crate) fn extract_scope_map_with_form(
                 if_branches,
                 loop_var_sites,
                 form,
+                applied,
             );
             scopes.push(scope);
         }
@@ -301,6 +331,7 @@ fn build_scope(
     if_branches: &[IfBranches],
     loop_var_sites: &[NameSite],
     form: Option<&crate::form_elements::FormElementContext<'_>>,
+    applied: Option<&AppliedInference<'_>>,
 ) -> Scope {
     let mut bindings: Vec<VarBinding> = Vec::new();
     let mut form_bindings = HashSet::new();
@@ -392,7 +423,17 @@ fn build_scope(
                     if form_bindings.is_empty()
                         || !form_bindings.contains(&segs[0].name.to_lowercase())
                     {
-                        typ = resolve_chain_types(index, &bindings, abs_start, &segs);
+                        typ = applied
+                            .and_then(|ctx| factory_types(index, ctx, abs_start, &segs))
+                            .or_else(|| {
+                                resolve_chain_types(
+                                    index,
+                                    &bindings,
+                                    &own_branches,
+                                    abs_start,
+                                    &segs,
+                                )
+                            });
                     }
                 }
             }
@@ -428,15 +469,37 @@ fn build_scope(
     // относится (иначе `Х = Новый Массив; … Для Каждого Х Из С Цикл Х.Значение`
     // даёт находку про `Массив`). Тип элемента коллекции выводится не всегда,
     // поэтому молчание здесь лучше находки про чужой тип — тот же выбор, что в #29.
+    let mut loop_bindings = Vec::new();
     for site in loop_var_sites {
         if byte_start <= site.byte && site.byte < byte_end {
-            bindings.push(VarBinding {
+            let item = applied.filter(|_| level >= 3).and_then(|ctx| {
+                ctx.for_each
+                    .iter()
+                    .find(|item| item.variable_byte == site.byte)
+                    .map(|item| (ctx, item))
+            });
+            let types = item
+                .and_then(|(ctx, item)| {
+                    let (start, end) = item.collection;
+                    let rhs = body.get(start - byte_start..end - byte_start)?;
+                    movement_item_types(index, ctx, &bindings, &own_branches, site.byte, rhs)
+                })
+                .unwrap_or_default();
+            if let Some((_, item)) = item.filter(|_| !types.is_empty()) {
+                loop_bindings.push(VarBinding {
+                    name: site.name.clone(),
+                    byte: item.end_byte,
+                    types: Vec::new(),
+                });
+            }
+            loop_bindings.push(VarBinding {
                 name: site.name.clone(),
                 byte: site.byte,
-                types: Vec::new(),
+                types,
             });
         }
     }
+    bindings.extend(loop_bindings);
     // `type_of_var` берёт БЛИЖАЙШУЮ привязку через `.rev().find(..)` — вектор
     // обязан быть упорядочен по `byte`.
     bindings.sort_by_key(|b| b.byte);
@@ -447,6 +510,116 @@ fn build_scope(
         bindings,
         if_branches: own_branches,
     }
+}
+
+fn factory_types(
+    index: &PlatformIndex,
+    context: &AppliedInference<'_>,
+    at: usize,
+    chain: &[ChainSeg],
+) -> Option<Vec<String>> {
+    let [head, object, factory] = chain else {
+        return None;
+    };
+    if head.is_call
+        || object.is_call
+        || !factory.is_call
+        || !matches!(
+            factory.name.to_lowercase().as_str(),
+            "создатьнаборзаписей"
+                | "createrecordset"
+                | "создатьменеджерзаписи"
+                | "createrecordmanager"
+                | "создатьэлемент"
+                | "createitem"
+                | "создатьгруппу"
+                | "createfolder"
+                | "создатьдокумент"
+                | "createdocument"
+        )
+        || context.locals.is_local(at, &head.name)
+        || context
+            .form_attributes
+            .is_some_and(|attrs| attrs.contains(&head.name.to_lowercase()))
+    {
+        return None;
+    }
+    let canonical = index
+        .find_global_property(&head.name)
+        .map_or(head.name.as_str(), |p| p.name_ru.as_str());
+    let (collection, manager) = crate::config_objects::manager_collection_with_prefix(canonical)?;
+    if context
+        .symbols
+        .and_then(|s| s.object_exists(collection, &object.name.to_lowercase()))
+        == Some(false)
+    {
+        return None;
+    }
+    let ty = index.find_template_type(manager)?;
+    let method = ty.methods.iter().find(|method| {
+        crate::homoglyphs::same_after_fold(&method.name_ru, &factory.name)
+            || crate::homoglyphs::same_after_fold(&method.name_en, &factory.name)
+    })?;
+    documented_return_types(index, &method.return_type)
+}
+
+fn movement_item_types(
+    index: &PlatformIndex,
+    context: &AppliedInference<'_>,
+    bindings: &[VarBinding],
+    branches: &[IfBranches],
+    at: usize,
+    rhs: &str,
+) -> Option<Vec<String>> {
+    let chain = parse_chain(rhs)?;
+    if chain.iter().any(|segment| segment.is_call) {
+        return None;
+    }
+    let names: Vec<_> = chain
+        .iter()
+        .map(|segment| segment.name.to_lowercase())
+        .collect();
+    let document_context = context.document_object_module
+        && !context.locals.is_local(at, &chain[0].name)
+        && match names.as_slice() {
+            [property] => matches!(property.as_str(), "движения" | "registerrecords"),
+            [head, property] => {
+                matches!(head.as_str(), "этотобъект" | "thisobject")
+                    && matches!(property.as_str(), "движения" | "registerrecords")
+            }
+            _ => false,
+        };
+    if !document_context
+        && !resolve_chain_types(index, bindings, branches, at, &chain).is_some_and(|types| {
+            types.len() == 1
+                && index
+                    .find_type(&types[0])
+                    .is_some_and(|ty| ty.name_ru == "КоллекцияДвижений")
+        })
+    {
+        return None;
+    }
+    let ty = index.find_type("КоллекцияДвижений")?;
+    let method = ty
+        .methods
+        .iter()
+        .find(|method| method.name_ru == "Получить")?;
+    documented_return_types(index, &method.return_type)
+}
+
+/// Каждая альтернатива должна разрешиться. Иначе нельзя считать, что
+/// отсутствующий у известных типов член отсутствует и у остальных.
+fn documented_return_types(index: &PlatformIndex, names: &str) -> Option<Vec<String>> {
+    names
+        .split(',')
+        .map(|name| {
+            let name = name.trim().trim_matches('`');
+            index
+                .find_type(name)
+                .or_else(|| index.find_template_type(name))
+                .map(|ty| ty.name_ru.clone())
+        })
+        .collect()
 }
 
 /// Одно звено цепочки обращений: `Имя` или `Имя(...)`.
@@ -588,6 +761,7 @@ pub(crate) fn primary_type(index: &PlatformIndex, raw: &str) -> Option<String> {
 fn resolve_chain_types(
     index: &PlatformIndex,
     bindings: &[VarBinding],
+    branches: &[IfBranches],
     at: usize,
     segs: &[ChainSeg],
 ) -> Option<Vec<String>> {
@@ -599,7 +773,13 @@ fn resolve_chain_types(
         .iter()
         .rev()
         .find(|b| b.name == head_lower && b.byte <= at)
-        .map(|b| b.types.clone());
+        .map(|b| {
+            if b.known_at(at, branches) {
+                b.types.clone()
+            } else {
+                Vec::new()
+            }
+        });
     let mut cur = if let Some(t) = bound {
         t
     } else if head.is_call {
@@ -629,6 +809,11 @@ fn resolve_chain_types(
                 crate::homoglyphs::same_after_fold(&p.name_ru, &seg.name)
                     || crate::homoglyphs::same_after_fold(&p.name_en, &seg.name)
             }) {
+                // Отбор параметризованного объекта содержит измерения
+                // конфигурации, которых нет в справочном типе Отбор.
+                if ty.name_ru.contains(".<") && p.name_ru == "Отбор" {
+                    continue;
+                }
                 p.type_name.clone()
             } else {
                 // У этой альтернативы члена нет — ветка не продолжается.
@@ -789,7 +974,7 @@ mod tests {
         let idx = mock_index();
         let segs = parse_chain("Запрос.Выполнить()").unwrap();
         assert_eq!(
-            resolve_chain_types(&idx, &[], 100, &segs),
+            resolve_chain_types(&idx, &[], &[], 100, &segs),
             Some(vec!["РезультатЗапроса".to_string()])
         );
     }
@@ -799,7 +984,7 @@ mod tests {
         let idx = mock_index();
         let segs = parse_chain("Запрос.Выполнить().Выбрать()").unwrap();
         assert_eq!(
-            resolve_chain_types(&idx, &[], 100, &segs),
+            resolve_chain_types(&idx, &[], &[], 100, &segs),
             Some(vec!["ВыборкаИзРезультатаЗапроса".to_string()])
         );
     }
@@ -811,13 +996,13 @@ mod tests {
         let vars = bindings_of(&[("рез", "РезультатЗапроса")]);
         let segs = parse_chain("Рез.Выбрать()").unwrap();
         assert_eq!(
-            resolve_chain_types(&idx, &vars, 100, &segs),
+            resolve_chain_types(&idx, &vars, &[], 100, &segs),
             Some(vec!["ВыборкаИзРезультатаЗапроса".to_string()])
         );
         // Свойство → type_name.
         let segs2 = parse_chain("Запрос.Текст").unwrap();
         assert_eq!(
-            resolve_chain_types(&idx, &vars, 100, &segs2),
+            resolve_chain_types(&idx, &vars, &[], 100, &segs2),
             Some(vec!["Строка".to_string()])
         );
     }
@@ -842,10 +1027,10 @@ mod tests {
         ];
         let segs = parse_chain("Рез.Выбрать()").unwrap();
         // Между привязками (после 10, до 50) типа РезультатЗапроса ещё нет.
-        assert_eq!(resolve_chain_types(&idx, &vars, 30, &segs), None);
+        assert_eq!(resolve_chain_types(&idx, &vars, &[], 30, &segs), None);
         // После второй привязки — уже есть.
         assert_eq!(
-            resolve_chain_types(&idx, &vars, 60, &segs),
+            resolve_chain_types(&idx, &vars, &[], 60, &segs),
             Some(vec!["ВыборкаИзРезультатаЗапроса".to_string()])
         );
     }
@@ -872,7 +1057,7 @@ mod tests {
 
         let segs = parse_chain("ПараметрыВыполненияКоманды.Источник").unwrap();
         assert_eq!(
-            resolve_chain_types(&idx, &[], 100, &segs),
+            resolve_chain_types(&idx, &[], &[], 100, &segs),
             Some(vec![
                 "ОкноКлиентскогоПриложения".to_string(),
                 "ФормаКлиентскогоПриложения".to_string()
@@ -913,7 +1098,7 @@ mod tests {
         let idx = mock_index();
         let segs = parse_chain("ПолучитьОбщийМакет()").unwrap();
         assert_eq!(
-            resolve_chain_types(&idx, &[], 100, &segs),
+            resolve_chain_types(&idx, &[], &[], 100, &segs),
             Some(vec!["ТабличныйДокумент".to_string()])
         );
     }
@@ -922,7 +1107,7 @@ mod tests {
     fn resolve_chain_unknown_member_returns_none() {
         let idx = mock_index();
         let segs = parse_chain("Запрос.НетТакогоМетода()").unwrap();
-        assert_eq!(resolve_chain_types(&idx, &[], 100, &segs), None);
+        assert_eq!(resolve_chain_types(&idx, &[], &[], 100, &segs), None);
     }
 
     #[test]

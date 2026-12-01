@@ -62,6 +62,17 @@ pub struct ExpressionValidation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub degraded_reason: Option<String>,
     pub errors: Vec<ExprError>,
+    /// Статические тексты запросов, для которых проверка не выполнялась.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub query_parse_failures: Vec<QueryParseFailure>,
+}
+
+/// Пропуск разбора запроса. Не меняет вердикт о BSL-коде.
+#[derive(Debug, Clone, Serialize)]
+pub struct QueryParseFailure {
+    pub line: u32,
+    pub col: u32,
+    pub message: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -136,6 +147,8 @@ pub enum ExprErrorKind {
     UnknownEnumValue,
     UnknownTypeMember,
     UnknownNewType,
+    /// Неизвестный тип в строковом списке конструктора ОписаниеТипов.
+    UnknownTypeDescriptionType,
     WrongArgumentCount,
     UnknownGlobalMethod,
     /// Вызов `Имя(...)`, которого нет ни среди объявлений присланного модуля,
@@ -318,6 +331,7 @@ impl ExprErrorKind {
             // однократное вычисление) — оставляем на усмотрение читающего.
             ExprErrorKind::UnknownTypeMember
             | ExprErrorKind::UnknownNewType
+            | ExprErrorKind::UnknownTypeDescriptionType
             | ExprErrorKind::UnknownGlobalMethod
             // Confidence реально ставится явно по fuzzy (см. `crate::config_objects`);
             // здесь — безопасный fallback, как у `UnknownGlobalMethod`.
@@ -443,7 +457,7 @@ pub fn validate_expression_at_level(
         None,
         &mut errors,
     );
-    check_new_expressions(index, source, &facts.news, None, &mut errors);
+    check_new_expressions(index, source, &facts.news, None, None, &mut errors);
     check_global_calls(
         index,
         source,
@@ -466,6 +480,7 @@ pub fn validate_expression_at_level(
         symbols_available: true,
         degraded_reason: None,
         errors,
+        query_parse_failures: Vec::new(),
     }
 }
 
@@ -579,6 +594,11 @@ pub(crate) fn check_type_dot_members(
         {
             continue;
         }
+        // Объекты конфигурации расширяют справочный состав реквизитами.
+        let parameterized = types.iter().any(|ty| ty.name_ru.contains(".<"));
+        if parameterized && !dot.member_is_call {
+            continue;
+        }
         // Имена СВОЙСТВ, которые задаются данными, а не справкой (`XBase` —
         // колонки DBF-файла, issue #31). Вызов метода при этом проверяется:
         // опечатка в имени метода должна находиться, как и раньше.
@@ -658,6 +678,12 @@ pub(crate) fn check_type_dot_members(
             continue;
         }
 
+        // Без источника имён нельзя исключить экспортный метод конфигурации.
+        if parameterized
+            && symbols.is_none_or(|source| source.method_exists(&member.to_lowercase()))
+        {
+            continue;
+        }
         if form.is_some_and(|form| {
             types
                 .iter()
@@ -802,7 +828,7 @@ fn is_dynamic_member_type(name_ru: &str) -> bool {
 /// `База.NAME`), статически их не узнать, поэтому обращение к свойству не
 /// проверяется. Но вызов метода проверяется как обычно: `База.ОткрытьФайлл`
 /// (опечатка) обязан остаться находкой — иначе правка «чинит» и настоящее.
-const DYNAMIC_PROPERTY_TYPES: &[&str] = &["xbase"];
+const DYNAMIC_PROPERTY_TYPES: &[&str] = &["xbase", "коллекциядвижений"];
 
 fn is_dynamic_property_type(name_ru: &str) -> bool {
     let folded = crate::homoglyphs::fold_lookalikes(&name_ru.to_lowercase());
@@ -864,6 +890,7 @@ pub(crate) fn check_new_expressions(
     index: &PlatformIndex,
     src: &str,
     news: &[NewFact],
+    symbols: Option<&dyn SymbolSource>,
     context: Option<&crate::availability::ContextLocator>,
     errors: &mut Vec<ExprError>,
 ) {
@@ -893,6 +920,14 @@ pub(crate) fn check_new_expressions(
             ));
             continue;
         };
+        if matches!(
+            n.type_name.to_lowercase().as_str(),
+            "описаниетипов" | "typedescription"
+        ) {
+            if let Some((start, end)) = n.first_string {
+                check_type_description(index, src, start, end, symbols, errors);
+            }
+        }
         // Доступность КОНСТРУКТОРА — это доступность типа (у страницы
         // конструктора своей главы нет): `Новый Запрос` в клиенте управляемой
         // формы платформа не скомпилирует.
@@ -915,6 +950,76 @@ pub(crate) fn check_new_expressions(
             ));
         }
     }
+}
+
+/// Допустимые в ОписаниеТипов имена без собственной записи в справке.
+const TYPE_NAMES_WITHOUT_HELP_ENTRY: &[&str] = &[
+    "строка",
+    "string",
+    "число",
+    "number",
+    "булево",
+    "boolean",
+    "дата",
+    "date",
+    "неопределено",
+    "undefined",
+    "null",
+    "тип",
+    "type",
+    "объектметаданных",
+    "metadataobject",
+];
+
+fn check_type_description(
+    index: &PlatformIndex,
+    src: &str,
+    start: usize,
+    end: usize,
+    symbols: Option<&dyn SymbolSource>,
+    errors: &mut Vec<ExprError>,
+) {
+    let Some(list) = src.get(start + 1..end.saturating_sub(1)) else {
+        return;
+    };
+    let mut byte = start + 1;
+    for part in list.split(',') {
+        let name = part.trim();
+        let name_byte = byte + part.len() - part.trim_start().len();
+        byte += part.len() + 1;
+        if name.is_empty() || !name.split('.').all(type_name_part) {
+            continue;
+        }
+        let lower = name.to_lowercase();
+        let unknown = if let Some((prefix, object)) = name.split_once('.') {
+            index
+                .find_template_type(prefix)
+                .and_then(|ty| ty.name_ru.split_once(".<"))
+                .and_then(|(base, _)| crate::config_objects::collection_for_type_family(base))
+                .and_then(|folder| symbols?.object_exists(folder, &object.to_lowercase()))
+                == Some(false)
+        } else {
+            !TYPE_NAMES_WITHOUT_HELP_ENTRY.contains(&lower.as_str())
+                && index.find_type(name).is_none()
+        };
+        if unknown {
+            let (line, col) = pos_at(src, name_byte);
+            errors.push(ExprError::new(
+                line,
+                col,
+                ExprErrorKind::UnknownTypeDescriptionType,
+                format!("Тип '{name}' не найден для конструктора ОписаниеТипов."),
+                None,
+                Vec::new(),
+            ));
+        }
+    }
+}
+
+fn type_name_part(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+        && chars.all(|c| c.is_alphanumeric() || c == '_')
 }
 
 /// Проверка глобальных вызовов `Имя(args)`, извлечённых деревом

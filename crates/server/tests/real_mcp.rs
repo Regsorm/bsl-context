@@ -105,6 +105,39 @@ async fn get_members_value_table() {
 }
 
 #[tokio::test]
+async fn parameterized_types_resolve_by_short_name_or_placeholder() {
+    let Some(srv) = make_server().await else {
+        eprintln!("skip: hbk не найден");
+        return;
+    };
+    for name in [
+        "РегистрБухгалтерииНаборЗаписей",
+        "РегистрБухгалтерииНаборЗаписей.<Имя регистра бухгалтерии>",
+        "AccountingRegisterRecordSet",
+    ] {
+        let info = srv
+            .info(Parameters(InfoParams {
+                name: name.into(),
+                kind: None,
+            }))
+            .await;
+        let members = srv
+            .get_members(Parameters(TypeNameParams {
+                type_name: name.into(),
+            }))
+            .await;
+        assert!(info.contains("Прочитать"), "{name}: {info}");
+        assert_eq!(info, members);
+    }
+    let missing = srv
+        .get_members(Parameters(TypeNameParams {
+            type_name: "РегистрБухгалтерииНаборЗаписей.ВыдуманныйРегистр".into(),
+        }))
+        .await;
+    assert!(missing.contains("Не найдено"));
+}
+
+#[tokio::test]
 async fn get_constructors_returns_real_signatures() {
     let Some(srv) = make_server().await else {
         return;
