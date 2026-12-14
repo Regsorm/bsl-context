@@ -21,6 +21,7 @@ pub mod legacy_globals;
 pub(crate) mod locals;
 pub mod module;
 pub mod module_context;
+pub mod performance;
 pub mod query_rules;
 pub mod scope;
 pub mod symbols;

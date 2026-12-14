@@ -35,6 +35,7 @@ impl Stub {
         };
         Self {
             schema: Some(ObjectSchema {
+                field_types: Default::default(),
                 attributes: vec![field("Организация")],
                 dimensions: Vec::new(),
                 resources: Vec::new(),

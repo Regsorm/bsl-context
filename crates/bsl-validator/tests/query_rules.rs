@@ -58,6 +58,7 @@ impl SymbolSource for StubSource {
                 tabular_sections: Vec::new(),
                 register_type: Some("Balance".to_string()),
                 enum_values: Vec::new(),
+                field_types: Default::default(),
             }),
             ("AccumulationRegisters", "продажи") => Some(ObjectSchema {
                 dimensions: vec![field("Номенклатура", false)],

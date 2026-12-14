@@ -787,11 +787,16 @@ pub fn preproc_regions(src: &str) -> Vec<(usize, usize)> {
 /// для всех проверок уровня 1: объявления процедур/функций, голые вызовы,
 /// обращения через точку и конструкторы `Новый`.
 pub fn collect_facts(source: &str) -> AstFacts {
+    collect_facts_with_tree(source).0
+}
+
+/// Для проверок, которым нужен исходный AST вместе с фактами, без повторного разбора.
+pub fn collect_facts_with_tree(source: &str) -> (AstFacts, Option<tree_sitter::Tree>) {
     // Двоичный .bsl (EDT-защищённые модули поставщика) — не отдаём в
     // tree-sitter, иначе он деградирует на бесструктурном вводе. Маркер —
     // NUL-байт в первых 8 КБ (см. `code-index::parser::bsl::looks_binary`).
     if source.as_bytes().iter().take(8192).any(|&b| b == 0) {
-        return AstFacts::default();
+        return (AstFacts::default(), None);
     }
 
     let mut parser = tree_sitter::Parser::new();
@@ -800,7 +805,7 @@ pub fn collect_facts(source: &str) -> AstFacts {
         .is_err()
     {
         // Не смогли выставить язык — молча возвращаем пустые факты.
-        return AstFacts::default();
+        return (AstFacts::default(), None);
     }
     // Страховка от патологического ввода: 10-секундный дедлайн парсинга.
     #[allow(deprecated)]
@@ -809,7 +814,7 @@ pub fn collect_facts(source: &str) -> AstFacts {
     // Разбираем нормализованный текст, читаем — оригинальный: смещения совпадают.
     let for_parser = normalize_for_parser(source);
     let Some(tree) = parser.parse(for_parser.as_ref(), None) else {
-        return AstFacts::default();
+        return (AstFacts::default(), None);
     };
 
     let src = source.as_bytes();
@@ -1144,7 +1149,7 @@ pub fn collect_facts(source: &str) -> AstFacts {
         }
     }
 
-    facts
+    (facts, Some(tree))
 }
 
 /// Узел — начало (самый внешний) своей цепочки обращений?

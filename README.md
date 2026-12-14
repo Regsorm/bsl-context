@@ -115,6 +115,19 @@ cannot read a static query, `query_parse_failures` reports its position. The
 skipped checks leave the BSL `valid` verdict unchanged. On a typical 1C
 configuration (14905 modules) 97.3% of the 23260 queries found in the code are parsed.
 
+In the `full` profile at levels 2 and 3, `validate_module` also returns a
+`performance` array when it detects optimization opportunities. Entries carry
+`line`, `col`, `kind`, the 1C `standard` number, `message`, `suggestion` and
+`confidence: low`. These hints leave `valid` unchanged. The six existing query
+checks still appear in `errors`.
+
+Checks include reference reads, object loads, direct and indirect queries,
+lookups, string accumulation, record set writes and server calls in loops.
+Query checks cover composite references, redundant `.Ref`, wildcard projections,
+computed filters, subqueries in join conditions and virtual table joins.
+Application field types come from code-index metadata when available.
+Review control flow, data volumes and the query plan before applying a hint.
+
 ### Validation levels
 
 Analysis depth is set via the `level` parameter (or `default_validation_level` in

@@ -240,7 +240,9 @@ impl Parser {
         // Список полей выборки глотается, но имена полей сохраняются: по ним
         // правила понимают, какие поля источника запросу нужны. Пустой список
         // (`ВЫБРАТЬ` и сразу секция) — не запрос.
+        let start = self.pos;
         let select = self.parse_condition()?;
+        query.projections = projections(&self.tokens[start..self.pos]);
         if select.is_empty {
             return self.err("пустой список выборки");
         }
@@ -645,6 +647,10 @@ impl Parser {
     /// `Err` — условие оборвалось на незакрытой скобке: продолжение текста
     /// (например, следующий оператор пакета) иначе было бы проглочено.
     fn parse_condition(&mut self) -> Result<Condition> {
+        let start = self.pos;
+        // После ПО может идти другой источник через запятую. Подзапрос
+        // в его параметрах уже не относится к условию соединения.
+        let mut first_expression = true;
         let mut condition = Condition {
             offset: self.offset(),
             ..Default::default()
@@ -666,6 +672,9 @@ impl Parser {
             } else if token.is_punct(';') && depth == 0 {
                 break;
             } else if depth == 0 {
+                if token.is_punct(',') {
+                    first_expression = false;
+                }
                 if let Kind::Keyword(kw) = token.kind {
                     if SECTION_KEYWORDS.contains(&kw) {
                         break;
@@ -676,6 +685,9 @@ impl Parser {
                 // источнику и в fields внешнего условия попадать не должны.
                 // Флаг has_subquery сигналит потребителю «поля неполны».
                 condition.has_subquery = true;
+                if first_expression {
+                    condition.subquery_offset.get_or_insert(token.offset);
+                }
                 let outer = depth;
                 self.pos += 1;
                 while let Some(t) = self.peek() {
@@ -720,6 +732,7 @@ impl Parser {
                 });
                 if !next_is_operand {
                     condition.has_star = true;
+                    condition.wildcard_offset.get_or_insert(token.offset);
                 }
             }
             let next_is_dot = self
@@ -745,8 +758,104 @@ impl Parser {
         }
 
         flush_path(&mut path, path_offset, &mut condition);
+        condition.transformed_field = transformed_field(&self.tokens[start..self.pos]);
         Ok(condition)
     }
+}
+
+/// Only direct fields can carry their source type into a query result.
+/// Do not infer the result of an aggregate, cast, or another expression.
+fn projections(tokens: &[Token]) -> Vec<(Vec<String>, String)> {
+    let mut result = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0;
+    for end in 0..=tokens.len() {
+        if let Some(t) = tokens.get(end) {
+            if t.is_punct('(') {
+                depth += 1;
+            }
+            if t.is_punct(')') {
+                depth = depth.saturating_sub(1);
+            }
+            if depth != 0 || !t.is_punct(',') {
+                continue;
+            }
+        }
+        let column = &tokens[start..end];
+        start = end + 1;
+        let (path, alias) = match column {
+            [path @ .., kw, alias] if kw.is(Kw::As) => (path, Some(alias)),
+            _ => (column, None),
+        };
+        let Some(last) = path.last() else { continue };
+        if path.len() % 2 == 1
+            && path.iter().enumerate().all(|(i, t)| {
+                if i % 2 == 0 {
+                    matches!(t.kind, Kind::Ident | Kind::Keyword(_))
+                } else {
+                    t.is_punct('.')
+                }
+            })
+        {
+            result.push((
+                path.iter().step_by(2).map(|t| t.text.clone()).collect(),
+                alias.unwrap_or(last).text.clone(),
+            ));
+        }
+    }
+    result
+}
+
+fn transformed_field(tokens: &[Token]) -> Option<usize> {
+    // Limit this heuristic to simple comparisons against a constant or parameter.
+    // Avoid correlated subqueries, aggregate expressions and supplementary filters.
+    if tokens
+        .iter()
+        .any(|t| t.is(Kw::And) || t.is(Kw::Or) || t.is(Kw::Select))
+    {
+        return None;
+    }
+    let eq = tokens.iter().position(|t| t.is_punct('='))?;
+    let (a, b) = (&tokens[..eq], &tokens[eq + 1..]);
+    let constant = |side: &[Token]| matches!(side, [t] if matches!(t.kind, Kind::Param | Kind::Number | Kind::Str));
+    let expr = if constant(b) {
+        a
+    } else if constant(a) {
+        b
+    } else {
+        return None;
+    };
+    if !expr
+        .windows(3)
+        .any(|w| w[1].is_punct('.') && w[2].kind == Kind::Ident)
+    {
+        return None;
+    }
+    let head = expr.first()?;
+    let function = expr.get(1).is_some_and(|t| t.is_punct('('))
+        && matches!(
+            head.text.to_lowercase().as_str(),
+            "год"
+                | "year"
+                | "месяц"
+                | "month"
+                | "день"
+                | "day"
+                | "началопериода"
+                | "beginofperiod"
+                | "конецпериода"
+                | "endofperiod"
+                | "врег"
+                | "upper"
+                | "нрег"
+                | "lower"
+                | "подстрока"
+                | "substring"
+        );
+    let arithmetic = expr
+        .iter()
+        .any(|t| matches!(t.text.as_str(), "+" | "-" | "*" | "/"));
+    (function || arithmetic).then_some(head.offset)
 }
 
 /// Накопить путь поля из лексем `Имя . Имя . Имя`.

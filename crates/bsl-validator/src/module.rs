@@ -36,7 +36,7 @@ use std::collections::HashSet;
 
 use platform_index::PlatformIndex;
 
-use bsl_parse::{collect_facts, scan_declarations};
+use bsl_parse::{collect_facts_with_tree, scan_declarations};
 
 use crate::config_objects::check_config_objects;
 use crate::context_names::check_shadowed_context_names;
@@ -162,7 +162,7 @@ fn validate_module_at_level_inner_ext(
     // запроса ниже принимается за код. Убираем их до всякого разбора.
     let source = &strip_extension_directives(source);
     let cleaned = mask_strings_and_comments(source);
-    let facts = collect_facts(source);
+    let (facts, tree) = collect_facts_with_tree(source);
     let locals = LocalNames::new(&facts);
     let form = typed_form.filter(|_| level >= 3).and_then(|form| {
         crate::form_elements::FormElementContext::new(index, form, &locals, form_attributes, &facts)
@@ -339,9 +339,13 @@ fn validate_module_at_level_inner_ext(
         &mut errors,
     );
     // Правила оптимальности запросов. Разбираются по ОРИГИНАЛЬНОМУ тексту:
-    // в `cleaned` от запроса остались одни пробелы. Метаданные конфигурации
-    // этим правилам не нужны.
-    let query_parse_failures = crate::query_rules::check_query_rules(source, symbols, &mut errors);
+    // в `cleaned` от запроса остались одни пробелы.
+    let mut review = (level >= 2).then(|| crate::performance::Review::new(source));
+    let query_parse_failures =
+        crate::query_rules::check_query_rules(source, symbols, &mut errors, review.as_mut());
+    if let (Some(review), Some(tree)) = (&mut review, tree) {
+        review.check_module(tree.root_node(), &facts);
+    }
     // Цепочки, у которых важен сегмент глубже первого звена (issue #41, #43):
     // `Метаданные.<Коллекция>.<Объект>[.<Член>]` — сверка коллекции со справкой,
     // объекта с источником имён, члена описания с типом `ОбъектМетаданных: <Вид>`;
@@ -362,6 +366,7 @@ fn validate_module_at_level_inner_ext(
         degraded_reason: None,
         errors,
         query_parse_failures,
+        performance: review.map(|r| r.finish()).unwrap_or_default(),
     }
 }
 
@@ -674,7 +679,7 @@ mod tests {
     use super::*;
 
     fn collect_names(src: &str) -> HashSet<String> {
-        let mut names = collect_facts(src).declarations;
+        let mut names = bsl_parse::collect_facts(src).declarations;
         names.extend(scan_declarations(src));
         names
     }

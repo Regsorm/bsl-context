@@ -27,11 +27,17 @@ pub(crate) fn check_query_rules(
     src: &str,
     symbols: Option<&dyn SymbolSource>,
     errors: &mut Vec<ExprError>,
+    mut review: Option<&mut crate::performance::Review<'_>>,
 ) -> Vec<QueryParseFailure> {
     let mut failures = Vec::new();
     for query_text in bsl_parse::collect_query_texts(src) {
         match sdbl_parse::parse(&query_text.text) {
-            Ok(package) => check_package(src, &query_text, &package, symbols, errors),
+            Ok(package) => {
+                check_package(src, &query_text, &package, symbols, errors);
+                if let Some(review) = review.as_deref_mut() {
+                    review.check_package(&query_text, &package, symbols);
+                }
+            }
             Err(error) => {
                 let (line, col) = pos_at(src, query_text.map_offset(error.offset));
                 failures.push(QueryParseFailure {
@@ -114,7 +120,10 @@ fn is_template_name(name: &str) -> bool {
 }
 
 /// Состав объекта, на который ссылается таблица запроса.
-fn schema_of(symbols: Option<&dyn SymbolSource>, meta: &MetaTable) -> Option<ObjectSchema> {
+pub(crate) fn schema_of(
+    symbols: Option<&dyn SymbolSource>,
+    meta: &MetaTable,
+) -> Option<ObjectSchema> {
     let symbols = symbols?;
     if is_template_name(&meta.name) {
         return None;
@@ -142,7 +151,7 @@ fn check_package(
 }
 
 /// Обойти пакет вместе со всеми вложенными подзапросами.
-fn for_each_query<'a>(package: &'a Package, visit: &mut impl FnMut(&'a Query)) {
+pub(crate) fn for_each_query<'a>(package: &'a Package, visit: &mut impl FnMut(&'a Query)) {
     for query in &package.queries {
         visit(query);
         for source in query.all_sources() {

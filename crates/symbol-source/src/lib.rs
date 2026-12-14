@@ -1611,6 +1611,17 @@ fn object_schema_from_json(text: &str) -> Option<ObjectSchema> {
     };
 
     Some(ObjectSchema {
+        field_types: ["attributes", "dimensions", "resources"]
+            .into_iter()
+            .filter_map(|section| value.get(section)?.as_array())
+            .flatten()
+            .filter_map(|field| {
+                Some((
+                    field.get("name")?.as_str()?.to_lowercase(),
+                    field.get("type")?.as_str()?.to_lowercase(),
+                ))
+            })
+            .collect(),
         attributes: section("attributes"),
         dimensions: section("dimensions"),
         resources: section("resources"),

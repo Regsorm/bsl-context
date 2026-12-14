@@ -74,6 +74,7 @@ impl SymbolSource for Stub {
             return None;
         }
         Some(ObjectSchema {
+            field_types: Default::default(),
             attributes: Vec::new(),
             dimensions: ["Номенклатура", "Организация"]
                 .into_iter()

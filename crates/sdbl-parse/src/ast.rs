@@ -40,6 +40,11 @@ impl Field {
 /// Проглоченный кусок выражения с сохранёнными признаками.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Condition {
+    /// Позиции для точных рекомендаций в проекции и в условии соединения.
+    pub wildcard_offset: Option<usize>,
+    pub subquery_offset: Option<usize>,
+    /// Смещение преобразованного поля в предикате (например, ГОД(Т.Дата) = &Год).
+    pub transformed_field: Option<usize>,
     pub offset: usize,
     /// В условии есть `ИЛИ` на любом уровне вложенности.
     pub has_or: bool,
@@ -66,6 +71,9 @@ impl Default for Condition {
     /// возвращали бы пустое условие с флагом «лексемы есть».
     fn default() -> Self {
         Self {
+            transformed_field: None,
+            wildcard_offset: None,
+            subquery_offset: None,
             offset: 0,
             has_or: false,
             has_top_level_or: false,
@@ -143,6 +151,8 @@ pub struct Join {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Query {
+    /// Простые колонки результата: путь поля и его имя после КАК.
+    pub projections: Vec<(Vec<String>, String)>,
     pub offset: usize,
     /// `ПОМЕСТИТЬ ВТИмя` — запрос кладёт результат во временную таблицу.
     pub into: Option<Named>,

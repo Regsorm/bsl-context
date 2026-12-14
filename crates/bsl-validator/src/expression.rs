@@ -37,6 +37,9 @@ use crate::symbols::SymbolSource;
 /// Результат валидации выражения.
 #[derive(Debug, Clone, Serialize)]
 pub struct ExpressionValidation {
+    /// Предупреждения по скорости. Учитываются отдельно от ошибок проверки.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub performance: Vec<crate::performance::Finding>,
     pub valid: bool,
     /// Удалось ли разобрать текст в дерево. `false` — все проверки поверх
     /// дерева (типы, вызовы, обращения к объектам конфигурации) не выполнялись:
@@ -481,6 +484,7 @@ pub fn validate_expression_at_level(
         degraded_reason: None,
         errors,
         query_parse_failures: Vec::new(),
+        performance: Vec::new(),
     }
 }
 
