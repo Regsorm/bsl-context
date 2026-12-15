@@ -1345,7 +1345,9 @@ impl BslContextServer {
                        соединение с подзапросом вместо временной таблицы. Запрос, текст которого \
                        собирается конкатенацией с переменными, пропускается. Если статический \
                        текст не разобран, поле query_parse_failures сообщает, где проверки \
-                       запроса пропущены. Возвращает JSON \
+                       запроса пропущены. В full при level >= 2 проверяйте также массив performance: \
+                       рекомендации по циклам, запросам, ссылкам, коллекциям, записи и вызовам сервера \
+                       с координатами, номером стандарта и подсказкой. Не влияют на valid. Возвращает JSON \
                        {valid, errors:[{line,col,kind,confidence,message,suggestion?}]}."
     )]
     pub async fn validate_module(&self, Parameters(p): Parameters<ValidateModuleParams>) -> String {

@@ -32,6 +32,8 @@ impl ObjectField {
 /// запросов, без полей «на будущее».
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ObjectSchema {
+    /// Типы реквизитов и измерений, если источник передаёт их (code-index).
+    pub field_types: std::collections::HashMap<String, String>,
     pub attributes: Vec<ObjectField>,
     pub dimensions: Vec<ObjectField>,
     pub resources: Vec<ObjectField>,

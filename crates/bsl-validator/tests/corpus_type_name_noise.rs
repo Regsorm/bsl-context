@@ -145,6 +145,12 @@ fn type_member_noise_on_real_corpus() {
             .to_string();
         let result =
             validate_module_with_profile(&index, &text, Some(&rel), None, 3, Profile::Full);
+        for finding in &result.performance {
+            dump.push(format!(
+                "{rel}|{}|{}|performance:{}|{}",
+                finding.line, finding.col, finding.kind, finding.message
+            ));
+        }
         for err in &result.errors {
             let kind = format!("{:?}", err.kind);
             *by_kind.entry(kind.clone()).or_default() += 1;
