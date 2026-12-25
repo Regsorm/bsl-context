@@ -365,16 +365,16 @@ pub(crate) fn check_global_property_heads(
     module_path: Option<&str>,
     form_module: bool,
     form_attributes: Option<&HashSet<String>>,
+    form_elements: Option<&HashSet<String>>,
     symbols: Option<&dyn SymbolSource>,
     errors: &mut Vec<ExprError>,
 ) {
-    // Состав реквизитов формы неизвестен — молчим совсем: реквизит с именем
-    // `Справочник` законен, а отличить его от опечатки нечем. Тот же приём, что
-    // в `check_config_objects`.
-    if form_module && form_attributes.is_none() {
+    // XML включает имена реквизитов, элементов и команд. Когда явного
+    // списка реквизитов нет, используем XML только для проверки перечислений.
+    let enum_only = form_module && form_attributes.is_none();
+    if enum_only && form_elements.is_none_or(HashSet::is_empty) {
         return;
     }
-
     let bound = locally_bound_names(facts);
     let managed_form = form_module && facts.has_directives;
 
@@ -430,6 +430,23 @@ pub(crate) fn check_global_property_heads(
             continue;
         }
 
+        if !dot.member_is_call
+            && looks_like_enum(index, &head_lower, &dot.member)
+            && !form_elements
+                .is_some_and(|names| names.iter().any(|name| name.to_lowercase() == head_lower))
+            && !symbols
+                .and_then(|s| s.global_variables())
+                .is_some_and(|vars| vars.contains(&head_lower))
+        {
+            let (line, col) = pos_at(src, dot.head_byte);
+            errors.push(ExprError::new_with_confidence(line,col,ExprErrorKind::UnknownEnumType,
+                format!("Возможное имя системного перечисления '{}' отсутствует в справке. Проверьте тип для значения '{}'.",dot.head,dot.member),
+                Confidence::Low,None,Vec::new()));
+            continue;
+        }
+        if enum_only {
+            continue;
+        }
         if let Some((suggestion, confidence)) = closest_global_property(index, &dot.head) {
             let (line, col) = pos_at(src, dot.head_byte);
             errors.push(ExprError::new_with_confidence(
@@ -495,6 +512,41 @@ pub(crate) fn check_global_property_heads(
 /// стандартные реквизиты (`Ссылка`, `Номер`, `Дата`, `Проведен`, `Регистратор`, …)
 /// и методы объекта (`Записать`, `Прочитать`, …), которых нет ни в справке как
 /// отдельных имён, ни в составе из источника.
+/// A dotted expression alone cannot distinguish an enum from a variable.
+/// Require a value documented for a platform enum and either a close spelling
+/// of its type or a conventional type name. Unknown bindings stay low confidence.
+fn looks_like_enum(index: &PlatformIndex, head: &str, value: &str) -> bool {
+    if head.chars().count() < 5 || value.is_empty() {
+        return false;
+    }
+    let conventional = [
+        "тип",
+        "вид",
+        "режим",
+        "способ",
+        "вариант",
+        "состояние",
+        "положение",
+        "направление",
+        "статус",
+        "type",
+        "mode",
+        "kind",
+    ]
+    .iter()
+    .any(|prefix| head.starts_with(prefix));
+    index.types.values().any(|ty| {
+        if !ty.is_enum() || ty.is_open_enum() {
+            return false;
+        }
+        let plausible = conventional
+            || [&ty.name_ru, &ty.name_en].iter().any(|name| {
+                name.len().abs_diff(head.len()) <= 4 && lev(head, &name.to_lowercase()) <= 2
+            });
+        plausible && crate::enum_values::has_value(&ty.enum_values, value)
+    })
+}
+
 fn context_has_member(ty: &Type, name_lower: &str) -> bool {
     ty.properties
         .iter()

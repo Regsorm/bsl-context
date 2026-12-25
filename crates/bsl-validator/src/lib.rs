@@ -23,6 +23,7 @@ pub mod module;
 pub mod module_context;
 pub mod performance;
 pub mod query_rules;
+mod routines;
 pub mod scope;
 pub mod symbols;
 
