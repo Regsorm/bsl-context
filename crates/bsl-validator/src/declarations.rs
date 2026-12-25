@@ -173,9 +173,14 @@ const PLATFORM_REJECTED: &[&str] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Token {
     /// Заголовок `Процедура`/`Функция`.
-    Header,
-    /// `КонецПроцедуры`/`КонецФункции`.
-    End,
+    Header(Routine),
+    End(Routine),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Routine {
+    Procedure,
+    Function,
 }
 
 /// Символ, из которых состоит идентификатор BSL.
@@ -197,14 +202,14 @@ fn is_word_char(c: char) -> bool {
 /// букв в UTF-8. Прочих букв в ключевых словах BSL нет.
 fn scan_structure_tokens(cleaned: &str) -> Vec<(usize, Token)> {
     const WORDS: &[(&str, Token)] = &[
-        ("конецпроцедуры", Token::End),
-        ("конецфункции", Token::End),
-        ("endprocedure", Token::End),
-        ("endfunction", Token::End),
-        ("процедура", Token::Header),
-        ("функция", Token::Header),
-        ("procedure", Token::Header),
-        ("function", Token::Header),
+        ("конецпроцедуры", Token::End(Routine::Procedure)),
+        ("конецфункции", Token::End(Routine::Function)),
+        ("endprocedure", Token::End(Routine::Procedure)),
+        ("endfunction", Token::End(Routine::Function)),
+        ("процедура", Token::Header(Routine::Procedure)),
+        ("функция", Token::Header(Routine::Function)),
+        ("procedure", Token::Header(Routine::Procedure)),
+        ("function", Token::Header(Routine::Function)),
     ];
 
     // Регистр не должен менять длину: `to_lowercase()` удлиняет U+0130 (İ)
@@ -521,68 +526,52 @@ pub(crate) fn check_declarations(source: &str, cleaned: &str, errors: &mut Vec<E
 /// который встречался в работе: лишний `КонецФункции` обрывает модуль, и всё
 /// написанное ниже платформа просто не видит.
 pub(crate) fn check_module_structure(source: &str, cleaned: &str, errors: &mut Vec<ExprError>) {
-    let mut depth: i32 = 0;
-    let mut open_byte: Option<usize> = None;
     let lines = LineIndex::new(source);
-
-    for (byte, token) in scan_structure_tokens(cleaned) {
-        match token {
-            Token::Header => {
-                if depth > 0 {
-                    // Заголовок внутри незакрытого блока — предыдущий не закрыт.
-                    let (l, c) = lines.pos(source, open_byte.unwrap_or(byte));
-                    errors.push(ExprError::new_with_confidence(
-                        l,
-                        c,
-                        ExprErrorKind::UnbalancedModuleBlock,
-                        "Блок процедуры/функции не закрыт: следующий заголовок начинается раньше, \
-                         чем встретился «КонецПроцедуры»/«КонецФункции»."
-                            .to_string(),
-                        Confidence::High,
-                        None,
-                        Vec::new(),
-                    ));
-                } else {
-                    open_byte = Some(byte);
-                    depth += 1;
-                }
-            }
-            Token::End => {
-                depth -= 1;
-                if depth < 0 {
-                    let (l, c) = lines.pos(source, byte);
-                    errors.push(ExprError::new_with_confidence(
-                        l,
-                        c,
-                        ExprErrorKind::UnbalancedModuleBlock,
-                        "Лишний «КонецПроцедуры»/«КонецФункции»: соответствующего заголовка нет. \
-                         Платформа обрывает модуль на этом месте («Обнаружено логическое \
-                         завершение исходного текста модуля»), всё написанное ниже теряется."
-                            .to_string(),
-                        Confidence::High,
-                        None,
-                        Vec::new(),
-                    ));
-                    depth = 0;
-                }
-                open_byte = None;
-            }
-        }
-    }
-
-    if depth > 0 {
-        let (l, c) = lines.pos(source, open_byte.unwrap_or(0));
+    let mut open = None;
+    let mut report = |byte, message: String| {
+        let (line, col) = lines.pos(source, byte);
         errors.push(ExprError::new_with_confidence(
-            l,
-            c,
+            line,
+            col,
             ExprErrorKind::UnbalancedModuleBlock,
-            "Блок процедуры/функции не закрыт до конца модуля — не хватает \
-             «КонецПроцедуры»/«КонецФункции»."
-                .to_string(),
+            message,
             Confidence::High,
             None,
             Vec::new(),
         ));
+    };
+    for (byte, token) in scan_structure_tokens(cleaned) {
+        match token {
+            Token::Header(kind) => {
+                if let Some((previous, _)) = open.replace((byte, kind)) {
+                    report(
+                        previous,
+                        "Блок процедуры/функции не закрыт до следующего заголовка.".into(),
+                    );
+                }
+            }
+            Token::End(kind) => match open.take() {
+                None => report(
+                    byte,
+                    "Лишний «КонецПроцедуры»/«КонецФункции»: соответствующего заголовка нет."
+                        .into(),
+                ),
+                Some((_, expected)) if kind != expected => {
+                    let end = match expected {
+                        Routine::Procedure => "КонецПроцедуры",
+                        Routine::Function => "КонецФункции",
+                    };
+                    report(
+                        byte,
+                        format!("Неверное завершение блока. Ожидается «{end}»."),
+                    );
+                }
+                _ => {}
+            },
+        }
+    }
+    if let Some((byte, _)) = open {
+        report(byte,"Блок процедуры/функции не закрыт до конца модуля — не хватает «КонецПроцедуры»/«КонецФункции».".into());
     }
 }
 

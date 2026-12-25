@@ -148,6 +148,10 @@ impl ExprError {
 #[serde(rename_all = "snake_case")]
 pub enum ExprErrorKind {
     UnknownEnumValue,
+    DeclarationAfterStatement,
+    UnknownNotificationHandler,
+    NonExportedNotificationHandler,
+    UnknownEnumType,
     UnknownTypeMember,
     UnknownNewType,
     /// Неизвестный тип в строковом списке конструктора ОписаниеТипов.
@@ -319,6 +323,9 @@ impl ExprErrorKind {
             // их блокировать, поэтому High и место в `strict`.
             | ExprErrorKind::ReservedProcedureName
             | ExprErrorKind::DuplicateDeclaration
+            | ExprErrorKind::DeclarationAfterStatement
+            | ExprErrorKind::UnknownNotificationHandler
+            | ExprErrorKind::NonExportedNotificationHandler
             | ExprErrorKind::UnbalancedModuleBlock
             // Находки `crate::blocks` (issue #17): баланс блоков языка и
             // обращение к члену у выражения. Тоже не эвристика — платформа такой
@@ -345,6 +352,7 @@ impl ExprErrorKind {
             // Состав формы читается из файла выгрузки: он может отставать от
             // правок формы, а элемент, добавленный в рантайме, выключает
             // проверку целиком — поэтому низкая.
+            | ExprErrorKind::UnknownEnumType
             | ExprErrorKind::UnknownFormElement
             // Остальные находки про запросы. Вывод в них точный (множество
             // индексов замкнуто, вид регистра известен), но исправление может

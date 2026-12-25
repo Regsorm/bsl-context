@@ -8,8 +8,8 @@
 //!
 //! Три случая молчания, кроме отсутствия набора:
 //!
-//! * **элемент создан в рантайме** — модуль зовёт `Элементы.Добавить(...)`, и
-//!   дальше имя живёт только в коде: состав из XML про такие имена не знает;
+//! * **элемент добавлен программно** или обращение защищено проверкой
+//!   существования того же имени в текущей ветви;
 //! * **голова связана локально** (`Элементы = …`) — это переменная, а не
 //!   коллекция элементов формы;
 //! * **обычная форма** (`ЭлементыФормы.<Имя>`): её состав лежит в двоичном
@@ -29,9 +29,6 @@ const ELEMENTS_HEAD: &str = "Элементы";
 
 /// Голова коллекции элементов обычной формы — данных о ней у нас нет.
 const ORDINARY_ELEMENTS_HEAD: &str = "ЭлементыФормы";
-
-/// Метод, которым элемент добавляется в рантайме.
-const ADD_METHOD: &str = "Добавить";
 
 /// Имена формы и типы её статических элементов из выгрузки.
 #[derive(Default)]
@@ -199,7 +196,100 @@ impl<'a> FormElementContext<'a> {
     }
 }
 
+fn literal_name<'a>(src: &'a str, root: tree_sitter::Node<'_>, byte: usize) -> Option<&'a str> {
+    let mut node = root.descendant_for_byte_range(byte, byte + 1)?;
+    while node.kind() != "method_call" {
+        node = node.parent()?;
+    }
+    let args = node.child_by_field_name("arguments")?;
+    let mut cursor = args.walk();
+    let first = args.named_children(&mut cursor).find(|n| !n.is_extra())?;
+    let name = first
+        .utf8_text(src.as_bytes())
+        .ok()?
+        .strip_prefix('"')?
+        .strip_suffix('"')?;
+    (!name.contains('"')).then_some(name)
+}
+
+// Литерал дополняет состав формы одним именем. Для вычисляемого имени
+// сохраняем прежнее поведение только для прямого Элементы.Добавить.
+// Не расширяем это исключение на Вставить и обращения через ЭтаФорма.
+fn runtime_names(
+    src: &str,
+    facts: &AstFacts,
+    root: Option<tree_sitter::Node<'_>>,
+) -> Option<HashSet<String>> {
+    let direct = facts
+        .dots
+        .iter()
+        .filter(|dot| dot.member_is_call && bsl_parse::is_form_items(&dot.head))
+        .map(|dot| (dot.member.as_str(), dot.member_byte, true));
+    let qualified = facts
+        .manager_calls
+        .iter()
+        .filter(|call| {
+            bsl_parse::is_current_form(&call.collection) && bsl_parse::is_form_items(&call.object)
+        })
+        .map(|call| (call.method.as_str(), call.method_byte, false));
+    let mut names = HashSet::new();
+    for (method, byte, direct_call) in direct.chain(qualified) {
+        let add = match method.to_lowercase().as_str() {
+            "добавить" | "add" => true,
+            "вставить" | "insert" => false,
+            _ => continue,
+        };
+        if let Some(name) = root.and_then(|n| literal_name(src, n, byte)) {
+            names.insert(name.to_lowercase());
+        } else if add && direct_call {
+            return None;
+        }
+    }
+    Some(names)
+}
+
+fn guarded(src: &str, root: Option<tree_sitter::Node<'_>>, dot: &DotFact) -> bool {
+    use std::sync::LazyLock;
+    // Match the entire condition: an OR or an inverted comparison does
+    // not establish existence. Only the THEN branch inherits this fact.
+    static GUARD: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+        r#"(?ix)^\s*(?:если|if)\s+(?:(не|not)\s+)?(?:элементы|items)\s*\.\s*(?:найти|find)\s*\(\s*"(\w+)"\s*\)\s*(=|<>)\s*(?:неопределено|undefined)\s+(?:тогда|then)\s*$"#
+    ).unwrap()
+    });
+    let mut current =
+        root.and_then(|n| n.descendant_for_byte_range(dot.head_byte, dot.member_byte));
+    while let Some(node) = current {
+        current = node.parent();
+        let Some(parent) = current else { break };
+        if parent.kind() != "if_statement" || matches!(node.kind(), "else_clause" | "elseif_clause")
+        {
+            continue;
+        }
+        let mut cursor = parent.walk();
+        let Some(then) = parent
+            .children(&mut cursor)
+            .find(|n| n.kind() == "THEN_KEYWORD")
+        else {
+            continue;
+        };
+        if dot.head_byte < then.end_byte() {
+            continue;
+        }
+        let Some(condition) = src.get(parent.start_byte()..then.end_byte()) else {
+            continue;
+        };
+        if let Some(caps) = GUARD.captures(condition) {
+            if caps.get(1).is_some() == (&caps[3] == "=") && same_name(&caps[2], &dot.member) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub(crate) fn check_form_elements(
+    root: Option<tree_sitter::Node>,
     src: &str,
     facts: &AstFacts,
     elements: Option<&HashSet<String>>,
@@ -211,15 +301,9 @@ pub(crate) fn check_form_elements(
     if elements.is_empty() {
         return;
     }
-    // Рантайм-элементы: после `Элементы.Добавить(...)` состав из XML неполон.
-    let dynamic_elements = facts.dots.iter().any(|dot| {
-        dot.member_is_call
-            && same_name(&dot.head, ELEMENTS_HEAD)
-            && same_name(&dot.member, ADD_METHOD)
-    });
-    if dynamic_elements {
+    let Some(added) = runtime_names(src, facts, root) else {
         return;
-    }
+    };
 
     let bound = crate::config_objects::locally_bound_names(facts);
     let mut known: Vec<&str> = elements.iter().map(|name| name.as_str()).collect();
@@ -241,6 +325,9 @@ pub(crate) fn check_form_elements(
             continue;
         }
         let member_lower = dot.member.to_lowercase();
+        if added.contains(&member_lower) || guarded(src, root, dot) {
+            continue;
+        }
         if elements
             .iter()
             .any(|name| name.to_lowercase() == member_lower)

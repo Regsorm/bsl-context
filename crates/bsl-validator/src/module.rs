@@ -220,6 +220,19 @@ fn validate_module_at_level_inner_ext(
     // описка» здесь неправомерен: строгий режим выключаем, whitelist остаётся.
     let strict_unknown = !is_extension_module(&cleaned);
 
+    if let Some(tree) = tree.as_ref() {
+        crate::routines::check_routines(
+            source,
+            tree.root_node(),
+            &facts,
+            strict_unknown
+                && !module_path.is_some_and(|path| {
+                    path.split(['/', '\\'])
+                        .any(|s| s.eq_ignore_ascii_case("extensions"))
+                }),
+            &mut errors,
+        );
+    }
     let form_module = module_path
         .map(crate::context_names::is_form_module)
         .unwrap_or(false);
@@ -322,6 +335,7 @@ fn validate_module_at_level_inner_ext(
             module_path,
             form_module,
             form_attributes,
+            form_elements,
             symbols,
             &mut errors,
         );
@@ -343,7 +357,7 @@ fn validate_module_at_level_inner_ext(
     let mut review = (level >= 2).then(|| crate::performance::Review::new(source));
     let query_parse_failures =
         crate::query_rules::check_query_rules(source, symbols, &mut errors, review.as_mut());
-    if let (Some(review), Some(tree)) = (&mut review, tree) {
+    if let (Some(review), Some(tree)) = (&mut review, tree.as_ref()) {
         review.check_module(tree.root_node(), &facts);
     }
     // Цепочки, у которых важен сегмент глубже первого звена (issue #41, #43):
@@ -353,7 +367,13 @@ fn validate_module_at_level_inner_ext(
     crate::chains::check_chains(index, source, &facts, symbols, &mut errors);
     // Имена элементов формы (issue #43, вторая половина): `Элементы.<Имя>`
     // сверяется с составом из `Form.xml`, который передал вызывающий.
-    crate::form_elements::check_form_elements(source, &facts, form_elements, &mut errors);
+    crate::form_elements::check_form_elements(
+        tree.as_ref().map(|t| t.root_node()),
+        source,
+        &facts,
+        form_elements,
+        &mut errors,
+    );
     if let Some(form) = form {
         form.check_members(index, source, &facts, &mut errors);
     }
