@@ -1087,6 +1087,7 @@ EndFunction
                 name_ru: name.into(),
                 name_en: String::new(),
                 description: String::new(),
+                is_procedure: false,
                 return_type: String::new(),
                 signatures: vec![Signature {
                     name: String::new(),
@@ -1167,6 +1168,7 @@ EndFunction
                 name_ru: name.into(),
                 name_en: String::new(),
                 description: String::new(),
+                is_procedure: false,
                 return_type: String::new(),
                 signatures: vec![Signature {
                     name: String::new(),

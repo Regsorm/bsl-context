@@ -47,6 +47,7 @@ fn method(name: &str, labels: Option<&[&str]>) -> Method {
         name_en: String::new(),
         description: String::new(),
         note: None,
+        is_procedure: false,
         return_type: String::new(),
         signatures: Vec::new(),
         availability: labels.map(availability),

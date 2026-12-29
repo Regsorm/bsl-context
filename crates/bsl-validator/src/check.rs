@@ -750,6 +750,7 @@ mod tests {
             name_ru: name_ru.into(),
             name_en: String::new(),
             description: String::new(),
+            is_procedure: false,
             return_type: String::new(),
             signatures: vec![Signature {
                 name: "Основная".into(),
@@ -789,6 +790,7 @@ mod tests {
             name_ru: "СтрШаблон".into(),
             name_en: String::new(),
             description: String::new(),
+            is_procedure: false,
             return_type: "Строка".into(),
             signatures: vec![Signature {
                 name: "Основная".into(),

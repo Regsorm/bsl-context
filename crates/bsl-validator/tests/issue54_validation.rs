@@ -9,6 +9,7 @@ fn method(name_ru: &str, name_en: &str, return_type: &str) -> Method {
         name_ru: name_ru.into(),
         name_en: name_en.into(),
         description: String::new(),
+        is_procedure: false,
         return_type: return_type.into(),
         signatures: Vec::new(),
         note: None,
@@ -198,4 +199,40 @@ fn type_description_checks_only_static_strings_and_accepts_primitives() {
     assert!(errors.iter().all(|e| e.line == 1));
     assert!(errors[0].message.contains("ДокументСсылка"));
     assert!(errors[1].message.contains("НетТакогоТипа"));
+}
+
+#[test]
+fn procedure_requires_known_receiver_and_value_context() {
+    let mut index = PlatformIndex::new();
+    let mut procedure = method("Прочитать", "Read", "");
+    procedure.is_procedure = true;
+    index.insert_type(platform_type("Писатель", vec![procedure]));
+    index.insert_type(platform_type(
+        "Читатель",
+        vec![method("Прочитать", "Read", "Булево")],
+    ));
+    index.insert_type(platform_type(
+        "БезСигнатуры",
+        vec![method("Прочитать", "Read", "")],
+    ));
+    for (ty, statement, expected) in [
+        ("Писатель", "Х = Об.Прочитать();", 1),
+        ("Писатель", "Х = Об.Read();", 1),
+        ("Писатель", "Об.Прочитать();", 0),
+        ("Читатель", "Х = Об.Прочитать();", 0),
+        ("БезСигнатуры", "Х = Об.Прочитать();", 0),
+        ("Писатель", "Об = Вход; Х = Об.Прочитать();", 0),
+    ] {
+        let src = format!("Процедура Тест(Вход)\nОб = Новый {ty};\n{statement}\nКонецПроцедуры");
+        let result = validate_module_with_profile(&index, &src, None, None, 3, Profile::Full);
+        assert_eq!(
+            result
+                .errors
+                .iter()
+                .filter(|e| e.kind == ExprErrorKind::ProcedureAsFunction)
+                .count(),
+            expected,
+            "{src} {result:?}"
+        );
+    }
 }

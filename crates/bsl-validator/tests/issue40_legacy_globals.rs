@@ -19,6 +19,7 @@ fn index() -> PlatformIndex {
         name_ru: "Сообщить".into(),
         name_en: "Message".into(),
         description: String::new(),
+        is_procedure: false,
         return_type: String::new(),
         signatures: Vec::new(),
         note: None,

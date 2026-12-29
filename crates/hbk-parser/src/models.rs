@@ -38,6 +38,8 @@ pub struct MethodInfo {
     pub description: String,
     /// Список перегрузок. У большинства методов одна перегрузка с именем "Основная".
     pub signatures: Vec<MethodSignatureInfo>,
+    /// Подтверждена страница процедуры без главы о результате.
+    pub is_procedure: bool,
     pub return_value: Option<ValueInfo>,
     pub example: Option<String>,
     pub note: Option<String>,

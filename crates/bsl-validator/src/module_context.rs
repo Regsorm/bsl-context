@@ -327,6 +327,7 @@ mod tests {
                 name_ru: "ПолучитьФорму".into(),
                 name_en: String::new(),
                 description: String::new(),
+                is_procedure: false,
                 return_type: String::new(),
                 signatures: Vec::new(),
                 note: None,

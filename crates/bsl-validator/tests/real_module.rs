@@ -247,3 +247,43 @@ fn override_directive_ok() {
         result.errors
     );
 }
+
+#[test]
+fn record_manager_procedure_as_function() {
+    let Some(path) = hbk_path() else {
+        eprintln!("skip: hbk не найден");
+        return;
+    };
+    let index = load_from_hbk(&path).expect("PlatformIndex");
+    let src = "Функция ПроверитьЗапись(Ключ)
+    Запись = РегистрыСведений.УчебныйРегистр.СоздатьМенеджерЗаписи();
+    Запись.Ключ = Ключ;
+    Если Запись.Прочитать() Тогда
+        Возврат Ложь;
+    КонецЕсли;
+    Возврат Истина;
+КонецФункции";
+
+    for bad in [
+        "Если Запись.Прочитать() Тогда",
+        "Х = Запись.Read(); Если Истина Тогда",
+    ] {
+        let s = src.replace("Если Запись.Прочитать() Тогда", bad);
+        let result = bsl_validator::validate_module_at_level(&index, &s, 3);
+        assert_eq!(result.errors.len(), 1, "{result:?}");
+        let e = &result.errors[0];
+        assert_eq!(e.kind, ExprErrorKind::ProcedureAsFunction);
+        assert_eq!(
+            (e.line, e.col),
+            (4, if bad.starts_with("Если") { 17 } else { 16 })
+        );
+    }
+    for good in [
+        "Запись.Прочитать(); Если Запись.Выбран() Тогда",
+        "Если Ключ.Прочитать() Тогда",
+    ] {
+        let s = src.replace("Если Запись.Прочитать() Тогда", good);
+        let result = bsl_validator::validate_module_at_level(&index, &s, 3);
+        assert!(result.valid, "{result:?}");
+    }
+}

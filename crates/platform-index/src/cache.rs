@@ -55,7 +55,9 @@ pub const DEFAULT_CACHE_FILE_NAME: &str = "platform-index.cache";
 /// 4 — `availability` (доступность по контексту выполнения) у методов, свойств и
 /// типов: без подъёма версии старый кэш отдал бы её пустой, и правило молчало бы
 /// там, где данные есть.
-const FORMAT_VERSION: u32 = 4;
+///
+/// 5 — признак процедуры у методов платформы.
+const FORMAT_VERSION: u32 = 5;
 
 /// Предел на строку заголовка кэша: файл без переводов строк иначе вычитал бы
 /// в память гигабайты (путь кэша приходит из конфига).
@@ -514,6 +516,7 @@ mod tests {
             name_ru: "Сообщить".to_string(),
             name_en: "Message".to_string(),
             description: "Выводит сообщение".to_string(),
+            is_procedure: false,
             return_type: "Число".to_string(),
             signatures: vec![Signature {
                 name: "Основная".to_string(),
@@ -550,6 +553,7 @@ mod tests {
                 name_ru: "Добавить".to_string(),
                 name_en: "Add".to_string(),
                 description: "Добавляет элемент".to_string(),
+                is_procedure: false,
                 return_type: String::new(),
                 signatures: vec![Signature {
                     name: "Основная".to_string(),

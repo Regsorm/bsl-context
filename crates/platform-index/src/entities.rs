@@ -160,6 +160,9 @@ pub struct Method {
     pub description: String,
     /// «Примечание:» страницы справки, если оно есть.
     pub note: Option<String>,
+    /// Только подтверждённая процедура. Пустой return_type сам по себе неоднозначен.
+    #[serde(default)]
+    pub is_procedure: bool,
     pub return_type: String,
     /// Список перегрузок. У апстрима всегда `emptyList()` — это исправляется здесь.
     pub signatures: Vec<Signature>,

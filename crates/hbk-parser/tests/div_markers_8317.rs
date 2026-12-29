@@ -82,3 +82,23 @@ fn object_page_with_div_markers_matches_p_markers() {
         "div-разметка 8.3.17 разобрана иначе, чем p-разметка"
     );
 }
+
+#[test]
+fn procedure_requires_syntax_and_no_return_chapter() {
+    for tag in ["p", "div"] {
+        let parse = |chapters: &[(&str, &str)]| {
+            parse_method_page(&page(tag, "ТестовыйМетод (TestMethod)", chapters)).is_procedure
+        };
+        let syntax = METHOD_CHAPTERS[0];
+        let description = METHOD_CHAPTERS[3];
+        assert!(parse(&[syntax, description]));
+        assert!(!parse(METHOD_CHAPTERS));
+        assert!(!parse(&[description]));
+        assert!(!parse(&[
+            syntax,
+            ("Возвращаемое значение:", ""),
+            description
+        ]));
+        assert!(!parse(&[syntax, ("Новая глава:", ""), description]));
+    }
+}
