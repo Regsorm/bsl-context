@@ -63,6 +63,7 @@ fn method(name: &str) -> Method {
         name_ru: name.into(),
         name_en: String::new(),
         description: String::new(),
+        is_procedure: false,
         return_type: String::new(),
         signatures: Vec::new(),
         note: None,

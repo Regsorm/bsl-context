@@ -851,6 +851,7 @@ mod tests {
             name_ru: name.to_string(),
             name_en: String::new(),
             description: String::new(),
+            is_procedure: false,
             return_type: return_type.to_string(),
             signatures: Vec::new(),
             note: None,

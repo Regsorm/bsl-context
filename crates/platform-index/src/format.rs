@@ -388,6 +388,7 @@ mod tests {
             name_en: "Add".to_string(),
             description: "Добавляет элемент".to_string(),
             note: note.map(str::to_string),
+            is_procedure: false,
             return_type: String::new(),
             signatures: vec![Signature {
                 name: "Основная".to_string(),

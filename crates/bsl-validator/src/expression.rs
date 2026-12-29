@@ -147,6 +147,7 @@ impl ExprError {
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ExprErrorKind {
+    ProcedureAsFunction,
     UnknownEnumValue,
     DeclarationAfterStatement,
     UnknownNotificationHandler,
@@ -324,6 +325,7 @@ impl ExprErrorKind {
             | ExprErrorKind::ReservedProcedureName
             | ExprErrorKind::DuplicateDeclaration
             | ExprErrorKind::DeclarationAfterStatement
+            | ExprErrorKind::ProcedureAsFunction
             | ExprErrorKind::UnknownNotificationHandler
             | ExprErrorKind::NonExportedNotificationHandler
             | ExprErrorKind::UnbalancedModuleBlock
@@ -676,6 +678,24 @@ pub(crate) fn check_type_dot_members(
             // при объединении альтернатив метод мог прийти из другой ветви, и
             // доступность была бы взята у чужого типа (раздел 6.5 плана).
             if dot.member_is_call && types.len() == 1 {
+                if dot.value_required
+                    && candidates.len() == 1
+                    && head_is_local
+                    && is_known_procedure(found, member)
+                {
+                    let (line, col) = pos_at(src, dot.member_byte);
+                    errors.push(ExprError::new(
+                        line,
+                        col,
+                        ExprErrorKind::ProcedureAsFunction,
+                        format!(
+                            "Процедура '{member}' типа '{}' использована как функция.",
+                            found.name_ru
+                        ),
+                        None,
+                        Vec::new(),
+                    ));
+                }
                 if let Some(locator) = context {
                     crate::availability::check_member(
                         locator.at(dot.member_byte),
@@ -748,6 +768,15 @@ pub(crate) fn check_type_dot_members(
             ));
         }
     }
+}
+
+fn is_known_procedure(ty: &Type, member: &str) -> bool {
+    let name = member.to_lowercase();
+    let mut matches = ty
+        .methods
+        .iter()
+        .filter(|m| m.name_ru.to_lowercase() == name || m.name_en.to_lowercase() == name);
+    matches.next().is_some_and(|m| m.is_procedure) && matches.next().is_none()
 }
 
 /// Имена членов типа — для подсказки «возможно, вы имели в виду».
@@ -1493,6 +1522,7 @@ mod tests {
             name_ru: "НСтр".into(),
             name_en: "NStr".into(),
             description: String::new(),
+            is_procedure: false,
             return_type: "Строка".into(),
             signatures: vec![Signature {
                 name: "Основная".into(),
@@ -1653,6 +1683,7 @@ mod tests {
                 name_ru: "Вставить".into(),
                 name_en: "Insert".into(),
                 description: String::new(),
+                is_procedure: false,
                 return_type: String::new(),
                 signatures: Vec::new(),
                 note: None,
@@ -1701,6 +1732,7 @@ mod tests {
                 name_ru: "ОткрытьФайл".into(),
                 name_en: "OpenFile".into(),
                 description: String::new(),
+                is_procedure: false,
                 return_type: String::new(),
                 signatures: Vec::new(),
                 note: None,

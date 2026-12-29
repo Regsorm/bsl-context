@@ -176,6 +176,7 @@ impl<'a> FormElementContext<'a> {
                     member: fact.member.clone(),
                     member_byte: fact.member_byte,
                     member_is_call: fact.member_is_call,
+                    value_required: false,
                 })
             })
             .collect();

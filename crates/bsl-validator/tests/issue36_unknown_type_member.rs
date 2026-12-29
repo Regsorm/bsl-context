@@ -112,6 +112,7 @@ fn index() -> PlatformIndex {
                 name_ru: m.into(),
                 name_en: String::new(),
                 description: String::new(),
+                is_procedure: false,
                 return_type: String::new(),
                 signatures: Vec::new(),
                 note: None,

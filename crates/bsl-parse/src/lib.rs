@@ -28,6 +28,8 @@ pub struct DotFact {
     /// платформенного перечисления, которого нет в справке) неотличимо от
     /// обращения к общему модулю.
     pub member_is_call: bool,
+    /// Результат вызова нужен выражению или следующему звену цепочки.
+    pub value_required: bool,
 }
 
 /// Обращение к члену элемента текущей управляемой формы.
@@ -904,6 +906,7 @@ pub fn collect_facts_with_tree(source: &str) -> (AstFacts, Option<tree_sitter::T
                                 head_byte,
                                 member_byte: member_node.start_byte(),
                                 member_is_call,
+                                value_required: member_is_call,
                             });
                         }
                     } else if let Some(fact) =
@@ -949,6 +952,9 @@ pub fn collect_facts_with_tree(source: &str) -> (AstFacts, Option<tree_sitter::T
                                     member_byte: member_node.start_byte(),
                                     // Ветка `call_expression`: член — всегда вызов.
                                     member_is_call: true,
+                                    value_required: node.parent().is_some_and(|p| {
+                                        matches!(p.kind(), "expression" | "access")
+                                    }),
                                 });
                             } else if let Some(fact) =
                                 form_element_member(receiver, member_node, true, src)

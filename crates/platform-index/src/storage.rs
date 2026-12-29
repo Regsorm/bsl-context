@@ -288,6 +288,7 @@ mod tests {
             name_ru: name_ru.into(),
             name_en: name_en.into(),
             description: String::new(),
+            is_procedure: false,
             return_type: String::new(),
             signatures: Vec::new(),
             note: None,

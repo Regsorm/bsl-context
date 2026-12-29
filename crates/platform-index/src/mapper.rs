@@ -26,6 +26,7 @@ pub fn method_from(info: &MethodInfo) -> Method {
         name_en: info.name_en.clone(),
         description: info.description.clone(),
         note: info.note.clone(),
+        is_procedure: info.is_procedure,
         return_type: info
             .return_value
             .as_ref()
@@ -148,6 +149,7 @@ mod tests {
             name_en: "Find".to_string(),
             description: String::new(),
             signatures: Vec::new(),
+            is_procedure: false,
             return_value: None,
             example: None,
             note: None,

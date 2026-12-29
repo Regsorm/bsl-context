@@ -347,6 +347,7 @@ mod tests {
                 name_ru: "Закрыть".into(),
                 name_en: "Close".into(),
                 description: String::new(),
+                is_procedure: false,
                 return_type: String::new(),
                 signatures: Vec::new(),
                 note: None,

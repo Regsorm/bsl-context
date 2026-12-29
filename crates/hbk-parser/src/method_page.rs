@@ -34,6 +34,7 @@ pub fn parse_method_page(html: &str) -> MethodInfo {
     let mut note: Option<String> = None;
     let mut related = Vec::new();
     let mut return_value = None;
+    let mut procedure_candidate = true;
     let mut availability: Option<AvailabilityInfo> = None;
 
     for ch in chapters.iter().skip(1) {
@@ -60,6 +61,7 @@ pub fn parse_method_page(html: &str) -> MethodInfo {
                 signatures.last_mut().unwrap().parameters = parse_parameters(&ch.body_html);
             }
             "Возвращаемое значение:" => {
+                procedure_candidate = false;
                 return_value = parse_value_info(&ch.body_html);
             }
             "Описание варианта метода:" => {
@@ -79,6 +81,7 @@ pub fn parse_method_page(html: &str) -> MethodInfo {
                 // Эталон на неизвестный блок бросает UnknownPageBlockType:
                 // не теряем сигнал о дрейфе схемы страниц.
                 if !title.is_empty() {
+                    procedure_candidate = false;
                     tracing::warn!(chapter = title, "неизвестная глава страницы метода");
                 }
             }
@@ -88,6 +91,12 @@ pub fn parse_method_page(html: &str) -> MethodInfo {
     MethodInfo {
         name_ru,
         name_en,
+        // Неизвестная глава или неразобранное возвращаемое значение
+        // не доказывают, что перед нами процедура.
+        is_procedure: procedure_candidate
+            && !description.is_empty()
+            && !signatures.is_empty()
+            && signatures.iter().all(|s| !s.syntax.trim().is_empty()),
         description,
         signatures,
         return_value,
